@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import secrets
 import uuid
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Dict, Optional
 from urllib.parse import quote_plus, urlparse
 
 import asyncpg
@@ -67,9 +68,9 @@ class SupabaseTopupStore:
     @classmethod
     def from_env(cls) -> "SupabaseTopupStore":
         return cls(
-            project_url=os.getenv("ALITTLEBITOFMONEY_SUPABASE_PROJECT_URL", ""),
-            db_password=os.getenv("ALITTLEBITOFMONEY_SUPABASE_PW", ""),
-            secret_key=os.getenv("ALITTLEBITOFMONEY_SUPABASE_SECRET_KEY", ""),
+            project_url=os.getenv("FOURZEROTWOAI_SUPABASE_PROJECT_URL", ""),
+            db_password=os.getenv("FOURZEROTWOAI_SUPABASE_PW", ""),
+            secret_key=os.getenv("FOURZEROTWOAI_SUPABASE_SECRET_KEY", ""),
         )
 
     async def startup(self) -> None:
@@ -204,6 +205,53 @@ class SupabaseTopupStore:
                 )
                 return int(updated_row["balance_sats"])
 
+    async def credit_token_balance(self, token: str, amount_sats: int, reason: str) -> int:
+        """Credit (refund) sats back to a token's account balance.
+
+        Used by post-settlement to return the difference between estimated and
+        actual usage costs. Atomic: SELECT FOR UPDATE → UPDATE balance → INSERT usage_log.
+        Returns the new balance.
+        """
+        if amount_sats <= 0:
+            return 0
+        pool = self._require_pool()
+        token_hash = self._hash_token(token)
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                account_row = await conn.fetchrow(
+                    """
+                    select id, balance_sats
+                    from accounts
+                    where token_hash = $1
+                    for update
+                    """,
+                    token_hash,
+                )
+                if account_row is None:
+                    raise TopupInvalidToken()
+
+                updated_row = await conn.fetchrow(
+                    """
+                    update accounts
+                    set balance_sats = balance_sats + $1,
+                        updated_at = now()
+                    where id = $2
+                    returning balance_sats
+                    """,
+                    amount_sats,
+                    account_row["id"],
+                )
+                await conn.execute(
+                    """
+                    insert into usage_log (account_id, endpoint, amount_sats)
+                    values ($1, $2, $3)
+                    """,
+                    account_row["id"],
+                    f"refund:{reason}",
+                    amount_sats,
+                )
+                return int(updated_row["balance_sats"])
+
     async def claim_topup_invoice(
         self,
         payment_hash: str,
@@ -287,6 +335,64 @@ class SupabaseTopupStore:
             balance_sats=int(balance_row["balance_sats"]),
         )
 
+    async def create_swap_topup(
+        self,
+        shift_id: str,
+        payment_hash: str,
+        deposit_coin: str,
+        deposit_network: str,
+        deposit_address: str,
+        deposit_amount: Optional[str],
+        refund_address: Optional[str],
+        sideshift_raw: Optional[Dict[str, Any]],
+    ) -> None:
+        pool = self._require_pool()
+        raw_json = json.dumps(sideshift_raw) if sideshift_raw else None
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                insert into swap_topups
+                  (id, payment_hash, deposit_coin, deposit_network,
+                   deposit_address, deposit_amount, refund_address, sideshift_raw)
+                values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+                """,
+                shift_id,
+                payment_hash,
+                deposit_coin,
+                deposit_network,
+                deposit_address,
+                deposit_amount,
+                refund_address,
+                raw_json,
+            )
+
+    async def get_swap_topup(self, shift_id: str) -> Optional[Dict[str, Any]]:
+        pool = self._require_pool()
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "select * from swap_topups where id = $1",
+                shift_id,
+            )
+        if row is None:
+            return None
+        result = dict(row)
+        if result.get("sideshift_raw") and isinstance(result["sideshift_raw"], str):
+            result["sideshift_raw"] = json.loads(result["sideshift_raw"])
+        return result
+
+    async def update_swap_topup_status(self, shift_id: str, status: str) -> None:
+        pool = self._require_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                update swap_topups
+                set status = $1, updated_at = now()
+                where id = $2
+                """,
+                status,
+                shift_id,
+            )
+
     async def _ensure_schema(self) -> None:
         pool = self._require_pool()
         async with pool.acquire() as conn:
@@ -326,6 +432,23 @@ class SupabaseTopupStore:
             )
             await conn.execute(
                 "create index if not exists idx_usage_log_account_id on usage_log (account_id, created_at desc);"
+            )
+            await conn.execute(
+                """
+                create table if not exists swap_topups (
+                  id text primary key,
+                  payment_hash text references topup_invoices(payment_hash),
+                  deposit_coin text not null,
+                  deposit_network text not null,
+                  deposit_address text not null,
+                  deposit_amount text,
+                  status text not null default 'waiting',
+                  refund_address text,
+                  sideshift_raw jsonb,
+                  created_at timestamptz not null default now(),
+                  updated_at timestamptz not null default now()
+                );
+                """
             )
 
     @property
@@ -368,7 +491,7 @@ class SupabaseTopupStore:
         )
 
         # IPv4 transaction/session poolers (works on hosts without IPv6 routes).
-        preferred_pooler = os.getenv("ALITTLEBITOFMONEY_SUPABASE_POOLER_HOST", "").strip()
+        preferred_pooler = os.getenv("FOURZEROTWOAI_SUPABASE_POOLER_HOST", "").strip()
         pooler_hosts = [
             preferred_pooler,
             "aws-0-us-west-2.pooler.supabase.com",

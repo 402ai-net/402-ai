@@ -105,7 +105,7 @@ function generateJsonSnippets(route, example) {
   const pythonPayload = toPythonLiteral(body).trimStart();
 
   return {
-    curl: `API="https://alittlebitofmoney.com"
+    curl: `API="https://402ai.net"
 REQUEST='${compactSafe}'
 
 HEADERS=$(mktemp)
@@ -126,7 +126,7 @@ curl -s -X POST "$API${route}" \\
 
     python: `import requests
 
-API = "https://alittlebitofmoney.com"
+API = "https://402ai.net"
 payload = ${pythonPayload}
 
 # Step 1: Send request -> get 402 + invoice
@@ -148,7 +148,7 @@ result = requests.post(
 )
 print(result.json())`,
 
-    javascript: `const API = "https://alittlebitofmoney.com";
+    javascript: `const API = "https://402ai.net";
 const payload = ${prettyJson};
 
 // Step 1: Send request -> get 402 + invoice
@@ -198,7 +198,7 @@ function generateMultipartSnippets(route, example) {
   const jsLines = buildMultipartFormLines(fields, fileField, fileName, fileComment);
 
   return {
-    curl: `API="https://alittlebitofmoney.com"
+    curl: `API="https://402ai.net"
 
 HEADERS=$(mktemp)
 STEP1=$(curl -s -D "$HEADERS" -X POST "$API${route}" \\
@@ -216,7 +216,7 @@ curl -s -X POST "$API${route}" \\
 
     python: `import requests
 
-API = "https://alittlebitofmoney.com"
+API = "https://402ai.net"
 
 # Step 1: Send request -> get 402 + invoice
 with open("${fileName}", "rb") as upload_file:
@@ -245,7 +245,7 @@ with open("${fileName}", "rb") as upload_file:
     )
 print(result.json())`,
 
-    javascript: `const API = "https://alittlebitofmoney.com";
+    javascript: `const API = "https://402ai.net";
 
 // Step 1: Send request -> get 402 + invoice
 const form1 = new FormData();

@@ -34,14 +34,14 @@ adduser --disabled-password --gecos "" abm
 usermod -aG docker abm
 
 # Create project directory
-mkdir -p /home/abm/alittlebitofmoney
-chown abm:abm /home/abm/alittlebitofmoney
+mkdir -p /home/abm/402ai
+chown abm:abm /home/abm/402ai
 ```
 
 ### 3. Start both phoenixd instances
 
 ```bash
-cd /home/abm/alittlebitofmoney
+cd /home/abm/402ai
 
 # Create phoenixd directories
 mkdir -p phoenixd-data phoenixd-test-data
@@ -51,7 +51,7 @@ chmod 777 phoenixd-data phoenixd-test-data
 docker run -d \
   --name phoenixd \
   --restart unless-stopped \
-  -v /home/abm/alittlebitofmoney/phoenixd-data:/phoenix/.phoenix \
+  -v /home/abm/402ai/phoenixd-data:/phoenix/.phoenix \
   -p 127.0.0.1:9740:9740 \
   acinq/phoenixd
 
@@ -62,7 +62,7 @@ sleep 15
 docker run -d \
   --name phoenixd-test \
   --restart unless-stopped \
-  -v /home/abm/alittlebitofmoney/phoenixd-test-data:/phoenix/.phoenix \
+  -v /home/abm/402ai/phoenixd-test-data:/phoenix/.phoenix \
   -p 127.0.0.1:9741:9740 \
   acinq/phoenixd
 
@@ -85,10 +85,10 @@ docker logs phoenixd-test 2>&1 | grep -A 5 "seed"
 
 ```bash
 # Proxy wallet password
-cat /home/abm/alittlebitofmoney/phoenixd-data/phoenix.conf | grep http-password
+cat /home/abm/402ai/phoenixd-data/phoenix.conf | grep http-password
 
 # Test wallet password
-cat /home/abm/alittlebitofmoney/phoenixd-test-data/phoenix.conf | grep http-password
+cat /home/abm/402ai/phoenixd-test-data/phoenix.conf | grep http-password
 ```
 
 Note both passwords.
@@ -132,7 +132,7 @@ curl -s -u ":$TEST_PW" http://localhost:9741/getbalance | jq .
 ### 7. Set up domain + Nginx + SSL (Cloudflare origin cert)
 
 **In Cloudflare dashboard:**
-1. DNS → A record: `alittlebitofmoney.com` → your VPS IP → **Proxied** (orange cloud)
+1. DNS → A record: `402ai.net` → your VPS IP → **Proxied** (orange cloud)
 2. SSL/TLS → Overview → set mode to **Full (strict)**
 3. SSL/TLS → Origin Server → Create Certificate
    - Leave defaults (RSA 2048, 15 years)
@@ -150,7 +150,7 @@ nano /etc/ssl/cloudflare/origin.pem      # Paste certificate
 nano /etc/ssl/cloudflare/origin-key.pem  # Paste private key
 chmod 600 /etc/ssl/cloudflare/origin-key.pem
 
-cat > /etc/nginx/sites-available/alittlebitofmoney << 'EOF'
+cat > /etc/nginx/sites-available/402ai << 'EOF'
 server {
     listen 443 ssl;
     server_name YOUR_DOMAIN;
@@ -177,8 +177,8 @@ server {
 }
 EOF
 
-sed -i 's/YOUR_DOMAIN/alittlebitofmoney.com/g' /etc/nginx/sites-available/alittlebitofmoney
-ln -sf /etc/nginx/sites-available/alittlebitofmoney /etc/nginx/sites-enabled/
+sed -i 's/YOUR_DOMAIN/402ai.net/g' /etc/nginx/sites-available/402ai
+ln -sf /etc/nginx/sites-available/402ai /etc/nginx/sites-enabled/
 rm -f /etc/nginx/sites-enabled/default
 nginx -t && systemctl reload nginx
 ```
@@ -229,13 +229,13 @@ OPENAI_API_KEY=sk-xxxxxxxx
 
 # Server
 PORT=3000
-DOMAIN=alittlebitofmoney.com
+DOMAIN=402ai.net
 ```
 
 ### What Claude Code does:
 
 1. SSHs into VPS
-2. Writes proxy server code in /home/abm/alittlebitofmoney/
+2. Writes proxy server code in /home/abm/402ai/
 3. Creates venv, installs pip dependencies
 4. Starts the proxy on port 3000
 5. Runs test.sh — real LN payment, real OpenAI call

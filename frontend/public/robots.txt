@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://alittlebitofmoney.com/sitemap.xml
+Sitemap: https://402ai.net/sitemap.xml

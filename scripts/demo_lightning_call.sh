@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BASE_URL="${1:-https://alittlebitofmoney.com}"
+BASE_URL="${1:-https://402ai.net}"
 REQUEST_BODY="${REQUEST_BODY:-{
   \"model\": \"gpt-4o-mini\",
   \"messages\": [{\"role\": \"user\", \"content\": \"Say hello in 5 words.\"}],

@@ -1,3 +1,4 @@
+import { Helmet } from 'react-helmet-async';
 import CodeTabs from '../components/CodeTabs';
 import Collapsible from '../components/Collapsible';
 import ModelTable from '../components/ModelTable';
@@ -51,6 +52,19 @@ export default function Catalog() {
 
   return (
     <div className="flex flex-col gap-5">
+      <Helmet>
+        <title>API Catalog | AI for Hire</title>
+        <meta name="description" content="Live API pricing in sats. Access OpenAI, Anthropic, and OpenRouter models — pay per request with Bitcoin Lightning." />
+        <link rel="canonical" href="https://402ai.net/catalog" />
+        <meta property="og:title" content="API Catalog | AI for Hire" />
+        <meta property="og:description" content="Live API pricing in sats. Pay-per-request AI models over Lightning." />
+        <meta property="og:url" content="https://402ai.net/catalog" />
+        <meta property="og:image" content="https://402ai.net/og-image.png" />
+        <meta name="twitter:card" content="summary_large_image" />
+        <meta name="twitter:title" content="API Catalog | AI for Hire" />
+        <meta name="twitter:description" content="Live API pricing in sats. Pay-per-request AI models over Lightning." />
+        <meta name="twitter:image" content="https://402ai.net/og-image.png" />
+      </Helmet>
       <div className="page-header">
         <h1>API Catalog</h1>
         <p>Live pricing in sats. USD estimates at current BTC rate.</p>

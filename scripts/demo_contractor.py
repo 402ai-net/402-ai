@@ -24,7 +24,7 @@ import time
 
 import requests
 
-BASE_URL = sys.argv[1] if len(sys.argv) > 1 else os.getenv("BASE_URL", "https://alittlebitofmoney.com")
+BASE_URL = sys.argv[1] if len(sys.argv) > 1 else os.getenv("BASE_URL", "https://402ai.net")
 TOKEN = os.environ["CONTRACTOR_TOKEN"]
 HEADERS = {"X-Token": TOKEN, "Content-Type": "application/json"}
 POLL_INTERVAL = 3

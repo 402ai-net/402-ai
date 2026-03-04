@@ -6,7 +6,7 @@ set -euo pipefail
 # Intended runtime: ssh captain (VPS). This script requires Bash 4+ (mapfile)
 # and local access to the Phoenix test wallet at http://localhost:9741.
 
-BASE_URL="${BASE_URL:-${1:-https://alittlebitofmoney.com}}"
+BASE_URL="${BASE_URL:-${1:-https://402ai.net}}"
 BASE_URL="${BASE_URL%/}"
 CATALOG_URL="${CATALOG_URL:-${BASE_URL}/api/v1/catalog}"
 PHOENIX_TEST_URL="${PHOENIX_TEST_URL:-http://localhost:9741}"
@@ -354,7 +354,7 @@ log "Testing documentation endpoints"
 
 run_http "GET /llms.txt" "${BASE_URL}/llms.txt"
 assert_status "200"
-if ! grep -q "aiforhire" "$LAST_BODY_FILE"; then
+if ! grep -q "402ai" "$LAST_BODY_FILE"; then
   fail "/llms.txt missing expected content"
 fi
 if ! grep -q "L402" "$LAST_BODY_FILE"; then

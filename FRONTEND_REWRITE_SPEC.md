@@ -83,7 +83,7 @@ The built `dist/` folder replaces `public/`. Remove `public/` from the repo afte
 
 ```css
 /*
- * COLOR RULES — alittlebitofmoney design system
+ * COLOR RULES — 402ai design system
  *
  * Bitcoin / sats / Lightning → ORANGE (#f7931a / var(--accent))
  *   - Sat prices, "sats" label, Lightning references, CTA buttons
@@ -269,7 +269,7 @@ function generateJsonSnippets(route, example) {
   const pretty = JSON.stringify(example.body, null, 2);
 
   return {
-    curl: `API="https://alittlebitofmoney.com"
+    curl: `API="https://402ai.net"
 
 STEP1=$(curl -s -X POST "$API${route}" \\
   -H "Content-Type: application/json" \\
@@ -284,7 +284,7 @@ curl -s "$API/redeem?preimage=$PREIMAGE" | jq .`,
 
     python: `import requests
 
-API = "https://alittlebitofmoney.com"
+API = "https://402ai.net"
 
 # Step 1: Send request → get 402 + invoice
 step1 = requests.post(f"{API}${route}", json=${pretty})
@@ -299,7 +299,7 @@ preimage = input("Preimage: ").strip()
 result = requests.get(f"{API}/redeem", params={"preimage": preimage})
 print(result.json())`,
 
-    javascript: `const API = "https://alittlebitofmoney.com";
+    javascript: `const API = "https://402ai.net";
 
 // Step 1: Send request → get 402 + invoice
 const step1 = await fetch(\`\${API}${route}\`, {
@@ -418,14 +418,14 @@ The "try it right now" section. One curl command, pay with phone, paste preimage
 
 ```bash
 # 1. Send request
-curl -s -X POST https://alittlebitofmoney.com/openai/v1/chat/completions \
+curl -s -X POST https://402ai.net/openai/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}]}' | jq .
 
 # 2. Copy the invoice, pay with your wallet (Phoenix, Muun, Zeus, Breez, etc.)
 # 3. Paste the preimage from your wallet's payment details
 
-curl -s "https://alittlebitofmoney.com/redeem?preimage=YOUR_PREIMAGE_HERE" | jq .
+curl -s "https://402ai.net/redeem?preimage=YOUR_PREIMAGE_HERE" | jq .
 ```
 
 #### 3e. Automated Integration — Language Tabs
@@ -437,7 +437,7 @@ These show the pattern with a `pay_invoice()` placeholder:
 ```python
 import requests
 
-API = "https://alittlebitofmoney.com"
+API = "https://402ai.net"
 
 # Step 1: Request → 402 + invoice
 step1 = requests.post(f"{API}/openai/v1/chat/completions", json={
@@ -457,7 +457,7 @@ print(result.json())
 
 **JavaScript:**
 ```javascript
-const API = "https://alittlebitofmoney.com";
+const API = "https://402ai.net";
 
 // Step 1: Request → 402 + invoice
 const step1 = await fetch(`${API}/openai/v1/chat/completions`, {

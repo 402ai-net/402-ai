@@ -43,8 +43,8 @@ MODE="${1:-}"
 SSH_OPTS="-o StrictHostKeyChecking=accept-new"
 
 # ── target config ──────────────────────────────────────────────
-#   prod  → lion    (aiforhire.xyz)
-#   beta  → captain (alittlebitofmoney.com)
+#   prod  → lion    (402ai.net)
+#   beta  → captain (402ai.net)
 # ───────────────────────────────────────────────────────────────
 
 resolve_target() {
@@ -52,17 +52,17 @@ resolve_target() {
   case "$env" in
     prod)
       T_HOST="lion"
-      T_DIR="/root/alittlebitofmoney"
+      T_DIR="/home/abm/402ai"
       T_PORT="3000"
-      T_DOMAIN="aiforhire.xyz"
-      T_SERVICE="alittlebitofmoney.service"
+      T_DOMAIN="402ai.net"
+      T_SERVICE="402ai.service"
       ;;
     beta)
       T_HOST="captain"
-      T_DIR="/home/abm/alittlebitofmoney"
+      T_DIR="/home/abm/402ai"
       T_PORT="3000"
-      T_DOMAIN="alittlebitofmoney.com"
-      T_SERVICE="alittlebitofmoney.service"
+      T_DOMAIN="402ai.net"
+      T_SERVICE="402ai.service"
       ;;
     *)
       echo "Unknown target: $env" >&2
@@ -75,8 +75,8 @@ usage() {
   cat <<USAGE
 Usage:
   ./deploy.sh local        # Run locally
-  ./deploy.sh prod         # Deploy to aiforhire.xyz (lion)
-  ./deploy.sh beta         # Deploy to alittlebitofmoney.com (captain)
+  ./deploy.sh prod         # Deploy to 402ai.net (lion)
+  ./deploy.sh beta         # Deploy to 402ai.net (captain)
 
 SSH aliases "lion" and "captain" must be configured in ~/.ssh/config.
 USAGE

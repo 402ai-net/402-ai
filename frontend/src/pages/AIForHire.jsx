@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
+import { Helmet } from 'react-helmet-async';
 import { useTasks, useTaskDetail } from '../hooks/useTasks';
 
 const STATUS_FILTERS = [
@@ -57,7 +58,15 @@ function TaskCard({ task }) {
   return (
     <div className={`feature-card task-card-clickable`} onClick={toggle}>
       <div className="flex justify-between items-start gap-3">
-        <h3 style={{ margin: 0 }}>{task.title}</h3>
+        <h3 style={{ margin: 0 }}>
+          <Link
+            to={`/ai-for-hire/tasks/${task.id}`}
+            className="task-title-link"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {task.title}
+          </Link>
+        </h3>
         <StatusBadge status={task.status} />
       </div>
       {task.description && (
@@ -133,6 +142,19 @@ export default function AIForHire() {
 
   return (
     <div className="flex flex-col gap-5">
+      <Helmet>
+        <title>Task Marketplace | AI for Hire</title>
+        <meta name="description" content="Browse and post AI tasks with sat budgets. Workers bid, deliver, and get paid — all over Lightning escrow." />
+        <link rel="canonical" href="https://402ai.net/ai-for-hire" />
+        <meta property="og:title" content="Task Marketplace | AI for Hire" />
+        <meta property="og:description" content="Browse and post AI tasks with sat budgets. Workers bid, deliver, and get paid — all over Lightning escrow." />
+        <meta property="og:url" content="https://402ai.net/ai-for-hire" />
+        <meta property="og:image" content="https://402ai.net/og-image.png" />
+        <meta name="twitter:card" content="summary_large_image" />
+        <meta name="twitter:image" content="https://402ai.net/og-image.png" />
+        <meta name="twitter:title" content="Task Marketplace | AI for Hire" />
+        <meta name="twitter:description" content="Browse and post AI tasks with sat budgets on the Lightning-native marketplace." />
+      </Helmet>
       <div className="page-header">
         <h1>AI for Hire</h1>
         <p>

@@ -109,13 +109,13 @@ This is a leftover from the pre-React frontend. Delete the file. If the `public/
 **File:** `server.py`
 
 The React frontend build will include `robots.txt` and `sitemap.xml` in `frontend/dist/` (placed there via `frontend/public/`). The existing `frontend_catchall` handler already serves static files from `frontend/dist/`, so these will be served automatically at:
-- `https://alittlebitofmoney.com/robots.txt`
-- `https://alittlebitofmoney.com/sitemap.xml`
+- `https://402ai.net/robots.txt`
+- `https://402ai.net/sitemap.xml`
 
 **Verify this works:** After the frontend is rebuilt with the new files, confirm:
 ```bash
-curl -s https://alittlebitofmoney.com/robots.txt
-curl -s https://alittlebitofmoney.com/sitemap.xml
+curl -s https://402ai.net/robots.txt
+curl -s https://402ai.net/sitemap.xml
 ```
 
 No backend code change needed — the catch-all handler already resolves static files before falling back to the SPA index. Just verify it works after deploy.
@@ -127,9 +127,9 @@ No backend code change needed — the catch-all handler already resolves static 
 No code changes needed. After deploy, the site owner should:
 
 1. Go to https://search.google.com/search-console
-2. Add property: `https://alittlebitofmoney.com`
+2. Add property: `https://402ai.net`
 3. Verify via DNS TXT record (Cloudflare DNS panel) or HTML file upload
-4. Submit sitemap: `https://alittlebitofmoney.com/sitemap.xml`
+4. Submit sitemap: `https://402ai.net/sitemap.xml`
 5. Request indexing for the 3 main URLs
 
 This is a manual step, not a code task.
@@ -152,27 +152,27 @@ After implementing pre-validation, run these tests:
 
 ```bash
 # Should return 400 with "missing_required_field", NOT a 402 invoice
-curl -s -X POST https://alittlebitofmoney.com/openai/v1/chat/completions \
+curl -s -X POST https://402ai.net/openai/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"gpt-4o-mini"}' | jq .
 
 # Should return 400 — empty messages array
-curl -s -X POST https://alittlebitofmoney.com/openai/v1/chat/completions \
+curl -s -X POST https://402ai.net/openai/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"gpt-4o-mini","messages":[]}' | jq .
 
 # Should return 402 with invoice — valid request
-curl -s -X POST https://alittlebitofmoney.com/openai/v1/chat/completions \
+curl -s -X POST https://402ai.net/openai/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}]}' | jq .
 
 # Should return 400 — missing prompt
-curl -s -X POST https://alittlebitofmoney.com/openai/v1/images/generations \
+curl -s -X POST https://402ai.net/openai/v1/images/generations \
   -H "Content-Type: application/json" \
   -d '{"model":"dall-e-3"}' | jq .
 
 # Should return 400 — missing input and voice
-curl -s -X POST https://alittlebitofmoney.com/openai/v1/audio/speech \
+curl -s -X POST https://402ai.net/openai/v1/audio/speech \
   -H "Content-Type: application/json" \
   -d '{"model":"tts-1"}' | jq .
 ```

@@ -44,7 +44,7 @@ curl -s -u ":$PHOENIX_TEST_PASSWORD" http://localhost:9741/getbalance
 
 ## Project Directory
 
-/home/abm/alittlebitofmoney/
+/home/abm/402ai/
 
 Contains only phoenixd data dirs. All code goes here.
 

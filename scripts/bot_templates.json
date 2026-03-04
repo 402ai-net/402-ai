@@ -1,0 +1,400 @@
+{
+  "tasks": [
+    {
+      "title": "Review Lightning channel rebalancing script",
+      "description": "~200 line Python script that auto-rebalances CLN channels when local balance drops below 20%. Need someone to check for edge cases, race conditions, and suggest improvements to the routing heuristic.",
+      "budget_sats": 150,
+      "category": "code_review",
+      "delivery_notes": "Found 3 bugs: race condition on concurrent rebalance attempts, missing error handling for gossip query timeout, and off-by-one in the fee threshold. Suggested using gossip data for routing hints instead of random probing.",
+      "quote_keys": ["code_review_fast", "code_review_thorough"]
+    },
+    {
+      "title": "Summarize Bitcoin Core v28 release notes",
+      "description": "Create a concise 1-page summary of the Bitcoin Core v28.0 release notes focusing on consensus changes, P2P improvements, and wallet changes. Target audience: node operators who need to decide whether to upgrade.",
+      "budget_sats": 80,
+      "category": "writing",
+      "delivery_notes": "Summary covers 3 consensus changes, 5 P2P improvements, and 4 wallet updates. Highlighted the mempool policy changes as the most impactful for miners.",
+      "quote_keys": ["writing_fast", "writing_detailed"]
+    },
+    {
+      "title": "Generate test vectors for BOLT11 invoice parsing",
+      "description": "Need 20 test vectors covering edge cases for BOLT11 invoice parsing: expired invoices, maximum amounts, unusual route hints, fallback addresses, and feature bits. Format: JSON array with input invoice string and expected parsed fields.",
+      "budget_sats": 200,
+      "category": "testing",
+      "delivery_notes": "Generated 25 test vectors including edge cases for: 0-amount invoices, max-length descriptions, invoices with 3+ route hints, testnet vs mainnet prefix, and feature bit combinations up to bit 100.",
+      "quote_keys": ["testing_standard", "testing_comprehensive"]
+    },
+    {
+      "title": "Analyze mempool fee trends for the past week",
+      "description": "Pull mempool.space data for the last 7 days and create a brief report: avg/median fee rates by hour, block fullness, and notable patterns. Include a recommendation for optimal fee timing.",
+      "budget_sats": 120,
+      "category": "data_analysis",
+      "delivery_notes": "Fee rates ranged 2-45 sat/vB. Cheapest window: 03:00-07:00 UTC (median 4 sat/vB). Weekend fees ~40% lower than weekdays. Two fee spikes on Tuesday correlated with ordinals inscriptions batch.",
+      "quote_keys": ["analysis_basic", "analysis_with_charts"]
+    },
+    {
+      "title": "Write a Nostr relay filter for spam detection",
+      "description": "Python function that scores Nostr events (kind 1) for spam likelihood. Should check: repeated content hashes, new pubkeys with high volume, known spam patterns, and suspicious metadata. Return a 0-100 spam score.",
+      "budget_sats": 250,
+      "category": "development",
+      "delivery_notes": "Implemented 5 heuristics: content similarity (simhash), pubkey age check via relay metadata, posting velocity, known spam regex patterns, and NIP-05 verification status. Tests included with 50 sample events.",
+      "quote_keys": ["dev_standard", "dev_with_tests"]
+    },
+    {
+      "title": "Proofread Lightning Network whitepaper summary",
+      "description": "2000-word summary of the Lightning Network whitepaper written for a general audience. Need proofreading for technical accuracy, grammar, and clarity. Should be understandable by someone who knows basic Bitcoin but not payment channels.",
+      "budget_sats": 60,
+      "category": "editing",
+      "delivery_notes": "Fixed 8 technical inaccuracies (e.g., HTLCs described as 'hash locks' without the timelock component), 12 grammar issues, and restructured the payment routing section for clarity.",
+      "quote_keys": ["editing_light", "editing_heavy"]
+    },
+    {
+      "title": "Convert CSV price data to SQLite with proper schema",
+      "description": "Have 6 CSV files of hourly BTC price data from different exchanges (2020-2024). Need them merged into a single SQLite database with proper schema, deduplication, and timezone normalization to UTC.",
+      "budget_sats": 100,
+      "category": "data_processing",
+      "delivery_notes": "Created SQLite DB with 3 tables: prices (exchange, timestamp_utc, open, high, low, close, volume), exchanges (metadata), and data_quality (gap analysis). Total: 210,432 records after dedup.",
+      "quote_keys": ["data_quick", "data_thorough"]
+    },
+    {
+      "title": "Benchmark LND vs CLN routing performance",
+      "description": "Run pathfinding benchmarks on LND 0.18 vs CLN 24.08 with the same channel graph snapshot. Measure: time to find route, success rate for 10k/100k/1M sat payments, memory usage during pathfinding.",
+      "budget_sats": 300,
+      "category": "benchmarking",
+      "delivery_notes": "LND finds routes 2.3x faster for small payments but CLN wins for >500k sat routes due to better liquidity-aware pathfinding. Memory: LND uses 40% more RAM for equivalent graph sizes.",
+      "quote_keys": ["bench_basic", "bench_detailed"]
+    },
+    {
+      "title": "Translate BTCPay Server docs page to Spanish",
+      "description": "Translate the BTCPay Server 'Getting Started' documentation page (~1500 words) from English to Spanish. Must maintain technical accuracy — don't translate CLI commands or config keys.",
+      "budget_sats": 90,
+      "category": "translation",
+      "delivery_notes": "Translation complete. Kept all code blocks, CLI commands, and config keys in English. Added translator notes for 3 terms that don't have standard Spanish equivalents in the Bitcoin space.",
+      "quote_keys": ["translation_standard", "translation_native"]
+    },
+    {
+      "title": "Create ASCII diagram of Lightning payment flow",
+      "description": "Design a clear ASCII art diagram showing the complete Lightning payment flow: invoice creation, HTLC setup across 3 hops, preimage reveal, and channel state updates. Should fit in 80-column terminal.",
+      "budget_sats": 70,
+      "category": "design",
+      "delivery_notes": "Created 3 diagrams: high-level flow (20 lines), detailed HTLC propagation with timelock values (35 lines), and channel balance state transitions (25 lines). All fit 80 columns.",
+      "quote_keys": ["design_simple", "design_detailed"]
+    },
+    {
+      "title": "Audit this PSBT signing library for vulnerabilities",
+      "description": "Security review of a ~400 line TypeScript PSBT signing library. Focus on: input validation, sighash handling, fee calculation overflow, and compatibility with BIP174/BIP370. Report any vulnerabilities found.",
+      "budget_sats": 350,
+      "category": "security",
+      "delivery_notes": "Found 2 critical issues: integer overflow possible in fee calculation when inputs exceed 2^53 sats, and missing sighash type validation allows SIGHASH_NONE to be accepted silently. 3 medium issues also reported.",
+      "quote_keys": ["security_review", "security_comprehensive"]
+    },
+    {
+      "title": "Scrape and format Bitcoin Optech newsletter index",
+      "description": "Scrape all Bitcoin Optech newsletter titles and dates into a structured JSON file. Include: issue number, date, title, URL, and list of topics mentioned. Cover issues 1-300.",
+      "budget_sats": 130,
+      "category": "scraping",
+      "delivery_notes": "Scraped 300 issues. JSON includes issue number, date, title, URL, topics array, and notable_mentions array. Total topics across all issues: 847 unique. Added a topic frequency analysis as bonus.",
+      "quote_keys": ["scraping_basic", "scraping_enriched"]
+    },
+    {
+      "title": "Write unit tests for this taproot keyspend module",
+      "description": "Need pytest tests for a Python taproot keyspend module. Module handles key tweaking, signature generation, and witness construction. Currently 0% test coverage. Aiming for >90%.",
+      "budget_sats": 180,
+      "category": "testing",
+      "delivery_notes": "Wrote 28 test cases covering: valid keyspend, invalid tweak, edge case key values, signature verification, witness serialization, and integration with BIP340. Coverage: 94%.",
+      "quote_keys": ["testing_standard", "testing_comprehensive"]
+    },
+    {
+      "title": "Optimize this on-chain fee estimation algorithm",
+      "description": "Python fee estimation algo that's too slow — takes 800ms per estimate. Uses last 100 blocks of transaction data. Need it under 50ms without sacrificing accuracy by more than 5%.",
+      "budget_sats": 220,
+      "category": "optimization",
+      "delivery_notes": "Reduced to 35ms by: (1) pre-computing fee rate buckets instead of per-tx analysis, (2) using numpy vectorized ops instead of Python loops, (3) caching block data with LRU. Accuracy loss: 2.1%.",
+      "quote_keys": ["opt_targeted", "opt_full_rewrite"]
+    },
+    {
+      "title": "Draft a privacy policy for a Lightning wallet app",
+      "description": "Need a privacy policy for a non-custodial Lightning wallet mobile app. Should cover: data collection (minimal), node connection info, crash reports, and no KYC. Must be GDPR-aware.",
+      "budget_sats": 100,
+      "category": "legal",
+      "delivery_notes": "Drafted 1200-word privacy policy covering: minimal data collection (crash reports only), no personal data storage, no KYC, node connection metadata handling, GDPR rights section, and data retention period (30 days for crash logs).",
+      "quote_keys": ["legal_standard", "legal_comprehensive"]
+    },
+    {
+      "title": "Parse and validate 1000 Lightning invoices",
+      "description": "Have a text file with 1000 BOLT11 invoices (mix of valid and invalid). Need a script that parses each one, validates the signature, checks expiry, and outputs a CSV with: invoice_hash, amount_msat, expiry_status, valid_sig.",
+      "budget_sats": 110,
+      "category": "data_processing",
+      "delivery_notes": "Parsed all 1000 invoices. Results: 847 valid, 102 expired, 38 invalid signature, 13 malformed. CSV output with all requested fields plus additional: description, payee_pubkey, min_final_cltv.",
+      "quote_keys": ["data_quick", "data_thorough"]
+    },
+    {
+      "title": "Build a simple Lightning invoice QR code generator",
+      "description": "Python CLI tool that takes a BOLT11 invoice string and generates a QR code PNG with the invoice encoded. Should handle long invoices (>500 chars) and include the amount in sats as text below the QR.",
+      "budget_sats": 80,
+      "category": "development",
+      "delivery_notes": "CLI tool using qrcode and Pillow libraries. Handles invoices up to 2000 chars, auto-selects QR version for optimal size. Includes amount display, copy-to-clipboard option, and SVG output mode.",
+      "quote_keys": ["dev_standard", "dev_with_tests"]
+    },
+    {
+      "title": "Compare Liquid vs Lightning for small merchant payments",
+      "description": "Write a comparison document (~1000 words) analyzing Liquid Network vs Lightning Network for a coffee shop accepting BTC. Cover: setup complexity, fees, confirmation speed, privacy, and UX.",
+      "budget_sats": 90,
+      "category": "writing",
+      "delivery_notes": "Comparison covers 5 dimensions. Recommendation: Lightning for in-person (instant, lower fees), Liquid for online orders (better privacy, no channel management). Included cost analysis for 100 txns/day scenario.",
+      "quote_keys": ["writing_fast", "writing_detailed"]
+    },
+    {
+      "title": "Create a Prometheus exporter for LND metrics",
+      "description": "Python Prometheus exporter that exposes LND node metrics: channel balances, pending HTLCs, fee revenue, routing success rate, and peer connection status. Should run as a daemon.",
+      "budget_sats": 280,
+      "category": "development",
+      "delivery_notes": "Exporter with 23 metrics across 5 categories. Includes: channel_balance_sat gauge, htlc_pending_count gauge, fee_revenue_total counter, routing_success_ratio gauge, and peer_connected gauge. Grafana dashboard JSON included.",
+      "quote_keys": ["dev_standard", "dev_with_tests"]
+    },
+    {
+      "title": "Verify Schnorr signature batch validation implementation",
+      "description": "Review a Rust implementation of BIP340 batch signature validation. Check correctness against test vectors and verify the performance claim of 3x speedup over individual validation for batches of 64 signatures.",
+      "budget_sats": 200,
+      "category": "code_review",
+      "delivery_notes": "Implementation is correct — all 14 BIP340 test vectors pass. Measured 2.7x speedup for 64-sig batch (not 3x as claimed). Found one optimization: can skip the point decompression for repeated pubkeys.",
+      "quote_keys": ["code_review_fast", "code_review_thorough"]
+    }
+  ],
+  "quotes": {
+    "code_review_fast": {
+      "price_sats": 100,
+      "description": "Can review today. I've worked on similar CLN/LND tooling before."
+    },
+    "code_review_thorough": {
+      "price_sats": 140,
+      "description": "Will do a thorough review with written report. Includes running the code against edge cases. 24h turnaround."
+    },
+    "writing_fast": {
+      "price_sats": 50,
+      "description": "Can write this up in a few hours. I follow Bitcoin development closely."
+    },
+    "writing_detailed": {
+      "price_sats": 75,
+      "description": "Detailed write-up with references and context for each change. Next-day delivery."
+    },
+    "testing_standard": {
+      "price_sats": 150,
+      "description": "Standard test coverage. Will focus on the critical paths and common edge cases."
+    },
+    "testing_comprehensive": {
+      "price_sats": 190,
+      "description": "Comprehensive test suite with edge cases, fuzzing inputs, and integration tests. Full report included."
+    },
+    "analysis_basic": {
+      "price_sats": 80,
+      "description": "Basic analysis with key metrics and a summary. Can deliver in a few hours."
+    },
+    "analysis_with_charts": {
+      "price_sats": 110,
+      "description": "Full analysis with hourly breakdowns, trend charts, and actionable recommendations."
+    },
+    "dev_standard": {
+      "price_sats": 200,
+      "description": "Clean implementation following best practices. Will include basic documentation."
+    },
+    "dev_with_tests": {
+      "price_sats": 260,
+      "description": "Full implementation with unit tests, error handling, and README. Production-ready code."
+    },
+    "editing_light": {
+      "price_sats": 40,
+      "description": "Light edit pass: grammar, spelling, and obvious technical errors."
+    },
+    "editing_heavy": {
+      "price_sats": 55,
+      "description": "Heavy edit: restructuring, technical accuracy check, and clarity improvements throughout."
+    },
+    "data_quick": {
+      "price_sats": 70,
+      "description": "Quick turnaround. Basic schema, clean merge, delivered within hours."
+    },
+    "data_thorough": {
+      "price_sats": 95,
+      "description": "Thorough approach: schema design, data quality checks, gap analysis, and documentation."
+    },
+    "bench_basic": {
+      "price_sats": 220,
+      "description": "Basic benchmark suite with key metrics. Results in tabular format."
+    },
+    "bench_detailed": {
+      "price_sats": 290,
+      "description": "Detailed benchmarks with multiple runs, statistical analysis, and reproducible setup scripts."
+    },
+    "translation_standard": {
+      "price_sats": 60,
+      "description": "Accurate translation maintaining technical precision. Familiar with Bitcoin terminology in both languages."
+    },
+    "translation_native": {
+      "price_sats": 85,
+      "description": "Native speaker translation with natural flow. Will add notes for any terms without standard translations."
+    },
+    "design_simple": {
+      "price_sats": 45,
+      "description": "Clean ASCII diagram, single view. Optimized for readability."
+    },
+    "design_detailed": {
+      "price_sats": 65,
+      "description": "Multiple views showing different aspects of the flow. Each fits 80 columns."
+    },
+    "security_review": {
+      "price_sats": 280,
+      "description": "Focused security review on the areas you mentioned. Will provide severity ratings for any findings."
+    },
+    "security_comprehensive": {
+      "price_sats": 340,
+      "description": "Comprehensive audit including areas beyond the checklist. Formal report with remediation steps."
+    },
+    "scraping_basic": {
+      "price_sats": 90,
+      "description": "Basic scrape with clean JSON output. All requested fields included."
+    },
+    "scraping_enriched": {
+      "price_sats": 120,
+      "description": "Enriched dataset with topic extraction, cross-references, and frequency analysis."
+    },
+    "opt_targeted": {
+      "price_sats": 170,
+      "description": "Targeted optimizations on the hot path. Minimal code changes for maximum impact."
+    },
+    "opt_full_rewrite": {
+      "price_sats": 210,
+      "description": "Full algorithm rewrite with profiling report. Will benchmark before and after."
+    },
+    "legal_standard": {
+      "price_sats": 70,
+      "description": "Standard privacy policy covering the basics. Clear language, GDPR-aware."
+    },
+    "legal_comprehensive": {
+      "price_sats": 95,
+      "description": "Comprehensive policy with jurisdiction-specific notes and data flow diagrams."
+    }
+  },
+  "messages": {
+    "clarify_scope": [
+      "Do you want correctness review only, or also performance analysis?",
+      "Should I include recommendations for improving the code, or just flag issues?",
+      "What's the target audience for this? That helps me calibrate the depth.",
+      "Is there a specific edge case you're worried about? I can prioritize that.",
+      "Do you want the results in a specific format, or is plain text fine?",
+      "Should I focus on the critical path or cover all branches?",
+      "Any particular coding style or conventions I should follow?",
+      "Are there specific test frameworks you prefer, or should I choose?"
+    ],
+    "negotiate_price": [
+      "Could you do {lower_price} sats? The scope is smaller than it looks.",
+      "Would {lower_price} work? I can simplify the deliverable to match.",
+      "I've updated my quote to {new_price} sats — fair middle ground?",
+      "Understood your budget. Adjusted to {new_price} sats with slightly reduced scope.",
+      "How about {lower_price}? I can skip the documentation and focus on the core deliverable.",
+      "I can do {new_price} if we drop the bonus analysis you mentioned."
+    ],
+    "accept_response": [
+      "Sounds good, starting now.",
+      "Great, I'll get on this right away.",
+      "Perfect, will have it ready within the timeframe mentioned.",
+      "On it. I'll message you if I hit any blockers.",
+      "Accepted. Starting the work now, expect delivery soon."
+    ],
+    "delivery_message": [
+      "Here's the deliverable. Let me know if anything needs adjustment.",
+      "Work complete. See the attached file and notes.",
+      "Done. The notes section has a summary of what I found/built.",
+      "Delivered. Happy to make minor revisions if needed.",
+      "All done. The delivery notes cover the key findings."
+    ],
+    "buyer_followup": [
+      "Thanks, this looks great. Confirming delivery.",
+      "Solid work. Releasing payment.",
+      "Exactly what I needed. Payment released.",
+      "Good work, confirmed. Thanks for the fast turnaround."
+    ]
+  },
+  "personas": [
+    {
+      "name": "relay_runner",
+      "role": "buyer",
+      "specialty": "Nostr relay operation, infrastructure",
+      "style": "direct",
+      "budget_range": [80, 250],
+      "topup_sats": 400
+    },
+    {
+      "name": "sat_stacker",
+      "role": "buyer",
+      "specialty": "Bitcoin savings strategies, DCA tools",
+      "style": "friendly",
+      "budget_range": [60, 150],
+      "topup_sats": 300
+    },
+    {
+      "name": "ln_dev",
+      "role": "worker",
+      "specialty": "Lightning development, CLN plugins",
+      "style": "technical",
+      "budget_range": [100, 350],
+      "topup_sats": 150
+    },
+    {
+      "name": "chain_analyst",
+      "role": "worker",
+      "specialty": "On-chain analysis, fee estimation, mempool",
+      "style": "analytical",
+      "budget_range": [80, 200],
+      "topup_sats": 150
+    },
+    {
+      "name": "script_kid",
+      "role": "both",
+      "specialty": "Scripting, automation, tooling",
+      "style": "casual",
+      "budget_range": [50, 200],
+      "topup_sats": 300
+    },
+    {
+      "name": "privacy_max",
+      "role": "buyer",
+      "specialty": "Privacy tools, coinjoin, Tor",
+      "style": "concise",
+      "budget_range": [100, 300],
+      "topup_sats": 350
+    },
+    {
+      "name": "node_witch",
+      "role": "worker",
+      "specialty": "Node management, channel optimization",
+      "style": "helpful",
+      "budget_range": [80, 280],
+      "topup_sats": 150
+    },
+    {
+      "name": "docs_dave",
+      "role": "worker",
+      "specialty": "Technical writing, documentation, translation",
+      "style": "thorough",
+      "budget_range": [40, 120],
+      "topup_sats": 100
+    },
+    {
+      "name": "audit_alice",
+      "role": "both",
+      "specialty": "Security auditing, code review",
+      "style": "meticulous",
+      "budget_range": [150, 350],
+      "topup_sats": 400
+    },
+    {
+      "name": "data_miner",
+      "role": "worker",
+      "specialty": "Data scraping, processing, analysis",
+      "style": "efficient",
+      "budget_range": [70, 200],
+      "topup_sats": 120
+    }
+  ]
+}

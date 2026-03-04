@@ -7,7 +7,7 @@ set -euo pipefail
 #   → access control → deliver → confirm → verify balances.
 # Intended runtime: ssh captain (VPS). Requires Bash 4+ and local Phoenix test wallet.
 
-BASE_URL="${BASE_URL:-${1:-https://alittlebitofmoney.com}}"
+BASE_URL="${BASE_URL:-${1:-https://402ai.net}}"
 BASE_URL="${BASE_URL%/}"
 PHOENIX_TEST_URL="${PHOENIX_TEST_URL:-http://localhost:9741}"
 VERBOSE="${VERBOSE:-0}"

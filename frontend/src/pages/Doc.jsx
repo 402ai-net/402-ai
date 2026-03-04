@@ -1,3 +1,4 @@
+import { Helmet } from 'react-helmet-async';
 import CodeTabs from '../components/CodeTabs';
 import FAQ from '../components/FAQ';
 import FlowDiagram from '../components/FlowDiagram';
@@ -20,7 +21,7 @@ const HIRE_ENDPOINTS = [
   { method: 'GET', path: '/api/v1/ai-for-hire/me', cost: 'Free', auth: 'X-Token', desc: 'Account info' },
 ];
 
-const CREATE_TASK = `API="https://alittlebitofmoney.com"
+const CREATE_TASK = `API="https://402ai.net"
 TOKEN="your-topup-token"
 
 curl -sS -X POST "$API/api/v1/ai-for-hire/tasks" \\
@@ -93,7 +94,7 @@ curl -sS -X POST "$API/api/v1/ai-for-hire/collect" \\
 const QUICK_START = `PHOENIX_WALLET_PASSWORD=your-phoenix-password
 # Step 1: Request -> 402 + invoice
 HEADERS=$(mktemp)
-STEP1=$(curl -sS -D "$HEADERS" -X POST https://alittlebitofmoney.com/api/v1/openai/v1/chat/completions \\
+STEP1=$(curl -sS -D "$HEADERS" -X POST https://402ai.net/api/v1/openai/v1/chat/completions \\
   -H "Content-Type: application/json" \\
   -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello bitcoin world"}]}')
 INVOICE=$(echo "$STEP1" | jq -r '.invoice')
@@ -101,14 +102,14 @@ MACAROON=$(grep -i '^WWW-Authenticate:' "$HEADERS" | sed -E 's/^[^:]+:[[:space:]
 # Step 2: Pay (replace with your wallet integration)
 PREIMAGE=$(curl -sS -X POST http://localhost:9741/payinvoice  -u ":$PHOENIX_WALLET_PASSWORD" --data-urlencode "invoice=$INVOICE" | jq -r '.paymentPreimage')
 # Step 3: Re-send same request with L402 auth
-curl -sS -X POST https://alittlebitofmoney.com/api/v1/openai/v1/chat/completions \\
+curl -sS -X POST https://402ai.net/api/v1/openai/v1/chat/completions \\
   -H "Content-Type: application/json" \\
   -H "Authorization: L402 \${MACAROON}:\${PREIMAGE}" \\
   -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello bitcoin world"}]}' \\
   | jq -r '.choices[0].message.content'
 Hello! How can I assist you in the Bitcoin world today?`;
 
-const TOPUP_QUICK_START = `API="https://alittlebitofmoney.com"
+const TOPUP_QUICK_START = `API="https://402ai.net"
 
 # Step 1: Create topup invoice (new token)
 TOPUP=$(curl -sS -X POST "$API/api/v1/topup" \\
@@ -140,13 +141,126 @@ curl -sS -X POST "$API/api/v1/openai/v1/chat/completions" \\
 # 2) pay refill invoice
 # 3) POST /api/v1/topup/claim with {"preimage":"...", "token":"'$TOKEN'"}`;
 
+const SDK_TABS = [
+  {
+    label: 'python',
+    language: 'python',
+    code: `from openai import OpenAI
+
+# Use your prepaid topup token as api_key
+TOKEN = "abl_your_token_here"
+
+# ── OpenAI models ──
+client = OpenAI(
+    base_url="https://402ai.net/api/v1/openai",
+    api_key=TOKEN,
+)
+resp = client.chat.completions.create(
+    model="gpt-4o-mini",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(resp.choices[0].message.content)
+
+# ── Anthropic models (via OpenAI SDK) ──
+client = OpenAI(
+    base_url="https://402ai.net/api/v1/anthropic",
+    api_key=TOKEN,
+)
+resp = client.chat.completions.create(
+    model="claude-sonnet-4-20250514",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+
+# ── OpenRouter models (via OpenAI SDK) ──
+client = OpenAI(
+    base_url="https://402ai.net/api/v1/openrouter",
+    api_key=TOKEN,
+)
+resp = client.chat.completions.create(
+    model="google/gemini-2.0-flash-lite-001",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+
+# Streaming works too
+stream = client.chat.completions.create(
+    model="gpt-4o-mini",
+    messages=[{"role": "user", "content": "Count to 5"}],
+    stream=True,
+)
+for chunk in stream:
+    if chunk.choices[0].delta.content:
+        print(chunk.choices[0].delta.content, end="")`,
+  },
+  {
+    label: 'javascript',
+    language: 'javascript',
+    code: `import OpenAI from "openai";
+
+const TOKEN = "abl_your_token_here";
+
+// ── OpenAI models ──
+const openai = new OpenAI({
+  baseURL: "https://402ai.net/api/v1/openai",
+  apiKey: TOKEN,
+});
+const resp = await openai.chat.completions.create({
+  model: "gpt-4o-mini",
+  messages: [{ role: "user", content: "Hello" }],
+});
+console.log(resp.choices[0].message.content);
+
+// ── Anthropic models ──
+const anthropic = new OpenAI({
+  baseURL: "https://402ai.net/api/v1/anthropic",
+  apiKey: TOKEN,
+});
+
+// ── OpenRouter models ──
+const openrouter = new OpenAI({
+  baseURL: "https://402ai.net/api/v1/openrouter",
+  apiKey: TOKEN,
+});`,
+  },
+  {
+    label: 'openclaw',
+    language: 'javascript',
+    code: `// ~/.openclaw/config.json — custom provider
+{
+  "models": {
+    "providers": {
+      "402ai": {
+        "baseUrl": "https://402ai.net/api/v1/openai/v1",
+        "apiKey": "abl_your_token_here",
+        "api": "openai-completions",
+        "models": [
+          { "id": "gpt-4o-mini", "name": "GPT-4o Mini" },
+          { "id": "gpt-4o", "name": "GPT-4o" }
+        ]
+      },
+      "402ai-openrouter": {
+        "baseUrl": "https://402ai.net/api/v1/openrouter/v1",
+        "apiKey": "abl_your_token_here",
+        "api": "openai-completions",
+        "models": [
+          { "id": "google/gemini-2.0-flash-lite-001", "name": "Gemini Flash Lite" },
+          { "id": "anthropic/claude-sonnet-4", "name": "Claude Sonnet" }
+        ]
+      }
+    }
+  }
+}
+
+// Then: openclaw models set 402ai/gpt-4o-mini`,
+  },
+];
+
 const AUTOMATION_TABS = [
   {
     label: 'python',
     language: 'python',
     code: `import requests
 
-API = "https://alittlebitofmoney.com"
+API = "https://402ai.net"
 
 # Step 1: Request -> 402 + invoice
 step1 = requests.post(f"{API}/api/v1/openai/v1/chat/completions", json={
@@ -175,7 +289,7 @@ print(result.json())`,
   {
     label: 'javascript',
     language: 'javascript',
-    code: `const API = "https://alittlebitofmoney.com";
+    code: `const API = "https://402ai.net";
 
 // Step 1: Request -> 402 + invoice
 const step1 = await fetch(API + "/openai/v1/chat/completions", {
@@ -212,6 +326,19 @@ console.log(await result.json());`,
 export default function Doc() {
   return (
     <div className="flex flex-col gap-5">
+      <Helmet>
+        <title>Developer Guide | AI for Hire</title>
+        <meta name="description" content="API documentation for AI for Hire — L402 pay-per-request flow, topup tokens, AI task marketplace endpoints, and wallet integrations." />
+        <link rel="canonical" href="https://402ai.net/doc" />
+        <meta property="og:title" content="Developer Guide | AI for Hire" />
+        <meta property="og:description" content="API documentation for pay-per-request AI APIs and the task marketplace over Lightning." />
+        <meta property="og:url" content="https://402ai.net/doc" />
+        <meta property="og:image" content="https://402ai.net/og-image.png" />
+        <meta name="twitter:card" content="summary_large_image" />
+        <meta name="twitter:image" content="https://402ai.net/og-image.png" />
+        <meta name="twitter:title" content="Developer Guide | AI for Hire" />
+        <meta name="twitter:description" content="API documentation for pay-per-request AI APIs and the task marketplace over Lightning." />
+      </Helmet>
       <div className="page-header">
         <h1>Developer Guide</h1>
         <p>Pay-per-request APIs via L402 and the AI for Hire task board — all over Lightning.</p>
@@ -236,6 +363,43 @@ export default function Doc() {
           Prefer lower-latency prepaid usage? Create a topup invoice, claim a bearer token, then spend from balance.
         </p>
         <CodeBlock language="bash" code={TOPUP_QUICK_START} />
+      </section>
+
+      <section className="section" id="sdk">
+        <h2 className="section-title">SDK Compatibility</h2>
+        <p className="section-intro">
+          Prepaid tokens work as drop-in API keys with the OpenAI SDK. One token, all three providers.
+          Works with any OpenAI-compatible client (OpenClaw, LangChain, LiteLLM, etc).
+        </p>
+        <div className="model-table-wrap" style={{ marginBottom: '1rem' }}>
+          <table className="model-table">
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>base_url</th>
+                <th>Example Models</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>OpenAI</td>
+                <td className="endpoint-path">https://402ai.net/api/v1/openai</td>
+                <td>gpt-4o-mini, gpt-4o, o3-mini</td>
+              </tr>
+              <tr>
+                <td>Anthropic</td>
+                <td className="endpoint-path">https://402ai.net/api/v1/anthropic</td>
+                <td>claude-sonnet-4-20250514</td>
+              </tr>
+              <tr>
+                <td>OpenRouter</td>
+                <td className="endpoint-path">https://402ai.net/api/v1/openrouter</td>
+                <td>google/gemini-2.0-flash-lite-001</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <CodeTabs tabs={SDK_TABS} />
       </section>
 
       <section className="section">

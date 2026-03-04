@@ -142,6 +142,19 @@ class HireStore:
             await conn.execute(
                 "create index if not exists idx_hire_messages_quote on hire_messages (quote_id, id);"
             )
+            # Migrate: add is_bot flag to accounts for bot traffic tracking
+            has_is_bot = await conn.fetchval(
+                """
+                select exists (
+                  select 1 from information_schema.columns
+                  where table_name = 'accounts' and column_name = 'is_bot'
+                )
+                """
+            )
+            if not has_is_bot:
+                await conn.execute(
+                    "alter table accounts add column is_bot boolean not null default false"
+                )
 
     # -- account info ----------------------------------------------------------
 

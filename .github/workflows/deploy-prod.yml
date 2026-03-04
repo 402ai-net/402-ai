@@ -34,7 +34,7 @@ jobs:
         env:
           VPS_IP: ${{ secrets.VPS_IP }}
           VPS_USER: ${{ secrets.VPS_USER }}
-          REMOTE_DIR: /home/abm/alittlebitofmoney
+          REMOTE_DIR: /home/abm/402ai
           PORT: 3000
         run: |
           chmod +x ./deploy.sh

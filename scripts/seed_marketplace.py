@@ -3,7 +3,7 @@
 Seed the AI for Hire marketplace with realistic tasks.
 
 Usage (run on captain where Phoenix test wallet is accessible):
-    cd /home/abm/alittlebitofmoney && python3 scripts/seed_marketplace.py
+    cd /home/abm/402ai && python3 scripts/seed_marketplace.py
 
 Creates funded tokens via topup flow, then plays out realistic scenarios:
   - Completed tasks (full lifecycle with quote-scoped messages)
@@ -30,7 +30,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env.secrets")
 load_dotenv(BASE_DIR / ".env")
 
-BASE_URL = os.getenv("BASE_URL", "https://alittlebitofmoney.com")
+BASE_URL = os.getenv("BASE_URL", "https://402ai.net")
 PHOENIX_TEST_URL = os.getenv("PHOENIX_TEST_URL", "http://localhost:9741")
 PHOENIX_TEST_PASSWORD = os.environ["PHOENIX_TEST_PASSWORD"]
 
@@ -74,8 +74,8 @@ def create_funded_token(label, amount_sats):
 def clean_existing_tasks():
     """Delete all existing hire data via asyncpg."""
     print("\n[0] Cleaning existing hire data...")
-    project_url = os.getenv("ALITTLEBITOFMONEY_SUPABASE_PROJECT_URL", "").strip()
-    password = os.getenv("ALITTLEBITOFMONEY_SUPABASE_PW", "").strip()
+    project_url = os.getenv("FOURZEROTWOAI_SUPABASE_PROJECT_URL", "").strip()
+    password = os.getenv("FOURZEROTWOAI_SUPABASE_PW", "").strip()
     if not project_url or not password:
         print("  WARNING: No Supabase credentials, skipping cleanup")
         return

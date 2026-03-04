@@ -18,7 +18,9 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pymacaroons import Macaroon, Verifier
+from starlette.background import BackgroundTask
 
+from lib.pricing import PricingEngine
 from lib.hire_store import (
     HireError,
     HireForbidden,
@@ -28,6 +30,7 @@ from lib.hire_store import (
     HireStore,
 )
 from lib.phoenix import PhoenixClient, PhoenixError
+from lib.sideshift import SideShiftClient, SideShiftError
 from lib.topup_store import (
     SupabaseTopupStore,
     TopupInsufficientBalance,
@@ -75,6 +78,7 @@ def _check_daily_limit(normalized_path: str) -> Optional[str]:
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.yaml"
+PRICING_PATH = BASE_DIR / "pricing.yaml"
 FRONTEND_DIST_DIR = BASE_DIR / "frontend" / "dist"
 FRONTEND_INDEX = FRONTEND_DIST_DIR / "index.html"
 SATRING_VERIFY_PATH = BASE_DIR / ".well-known" / "satring-verify"
@@ -84,6 +88,9 @@ load_dotenv(BASE_DIR / ".env")
 
 with CONFIG_PATH.open("r", encoding="utf-8") as f:
     CONFIG = yaml.safe_load(f)
+
+with PRICING_PATH.open("r", encoding="utf-8") as f:
+    PRICING_CONFIG = yaml.safe_load(f)
 
 
 def _build_error(status_code: int, code: str, message: str) -> JSONResponse:
@@ -175,6 +182,10 @@ def _resolve_frontend_file(path: str) -> Optional[Path]:
         return None
     if candidate.is_file():
         return candidate
+    # Check for prerendered index.html (e.g. /doc -> dist/doc/index.html)
+    index_candidate = (FRONTEND_DIST_DIR / requested_path / "index.html").resolve()
+    if dist_root in index_candidate.parents and index_candidate.is_file():
+        return index_candidate
     return None
 
 
@@ -196,21 +207,35 @@ def _resolve_model_config(
         return None
     if isinstance(model_entry, dict):
         return model_entry
-    return {"price_sats": model_entry}
+    return {"value": model_entry}
 
 
-def _price_for_request(endpoint: Dict[str, Any], request_body: Dict[str, Any]) -> int:
-    price_type = endpoint.get("price_type")
+async def _estimate_price(
+    endpoint: Dict[str, Any], body: Dict[str, Any], raw_bytes: bytes
+) -> int:
+    """Estimate satoshi price for a request using the PricingEngine.
+
+    Dispatches to the appropriate pricing strategy based on endpoint price_type.
+    For token-based endpoints, returns a conservative estimate (input heuristic +
+    max_output_tokens). For deterministic endpoints (images, TTS, video), returns
+    exact price.
+    """
+    price_type = endpoint.get("price_type", "")
+
     if price_type == "flat":
-        return int(endpoint.get("price_sats", 0))
-    if price_type == "per_model":
-        requested_model = request_body.get("model")
-        model_name = str(requested_model) if requested_model is not None else "_default"
-        model_config = _resolve_model_config(endpoint, model_name)
-        if model_config is None:
-            raise LookupError(f"model_not_supported:{model_name}")
-        return int(model_config.get("price_sats", 0))
-    raise ValueError(f"unsupported price type: {price_type}")
+        flat_key = endpoint.get("flat_key", "")
+        return pricing_engine.price_flat(flat_key)
+
+    # Extract model name from body
+    requested_model = body.get("model")
+    model_name = str(requested_model) if requested_model is not None else "_default"
+
+    # Validate model is supported (for endpoints with model lists)
+    models = endpoint.get("models", {})
+    if models and model_name not in models and "_default" not in models:
+        raise LookupError(f"model_not_supported:{model_name}")
+
+    return await pricing_engine.estimate(price_type, model_name, body, raw_bytes)
 
 
 def _apply_output_token_cap(
@@ -355,40 +380,41 @@ def _build_catalog(
     btc_usd: Optional[float],
     btc_usd_updated_at: Optional[str],
 ) -> Dict[str, Any]:
+    markup_pct = PRICING_CONFIG.get("markup_percent", 10)
     apis: Dict[str, Any] = {}
     for api_name, api_config in CONFIG.get("apis", {}).items():
         endpoints = []
         for endpoint in api_config.get("endpoints", []):
+            price_type = endpoint.get("price_type", "")
             item: Dict[str, Any] = {
                 "path": endpoint.get("path"),
                 "method": endpoint.get("method", "POST"),
-                "price_type": endpoint.get("price_type"),
+                "price_type": price_type,
                 "description": endpoint.get("description", ""),
             }
             if endpoint.get("example"):
                 item["example"] = endpoint["example"]
 
-            if endpoint.get("price_type") == "flat":
-                price_sats = int(endpoint.get("price_sats", 0))
+            if price_type == "flat":
+                flat_key = endpoint.get("flat_key", "")
+                price_sats = pricing_engine.price_flat(flat_key)
                 item["price_sats"] = price_sats
                 usd_cents = _sats_to_usd_cents(price_sats, btc_usd)
                 if usd_cents is not None:
                     item["price_usd_cents"] = usd_cents
-            elif endpoint.get("price_type") == "per_model":
-                models: Dict[str, Any] = {}
-                for model_name, model_entry in endpoint.get("models", {}).items():
-                    if isinstance(model_entry, dict):
-                        price_sats = int(model_entry.get("price_sats", 0))
-                    else:
-                        price_sats = int(model_entry)
+            else:
+                # For usage-based types, list models with pricing info
+                item["pricing"] = "usage_based"
+                item["markup_percent"] = markup_pct
+                models_list = list(endpoint.get("models", {}).keys())
+                if models_list:
+                    item["models"] = {
+                        m: {"max_output_tokens": mc.get("max_output_tokens")}
+                        if isinstance(mc := endpoint["models"][m], dict) and mc.get("max_output_tokens")
+                        else {}
+                        for m in models_list
+                    }
 
-                    model_item: Dict[str, Any] = {"price_sats": price_sats}
-                    usd_cents = _sats_to_usd_cents(price_sats, btc_usd)
-                    if usd_cents is not None:
-                        model_item["price_usd_cents"] = usd_cents
-                    models[model_name] = model_item
-
-                item["models"] = models
             endpoints.append(item)
 
         apis[api_name] = {
@@ -399,6 +425,7 @@ def _build_catalog(
     return {
         "btc_usd": btc_usd,
         "btc_usd_updated_at": btc_usd_updated_at,
+        "markup_percent": markup_pct,
         "apis": apis,
     }
 
@@ -443,10 +470,20 @@ def _parse_l402_authorization(auth_header: str) -> Tuple[str, str]:
 
 
 def _resolve_token(request: Request) -> Optional[str]:
-    """Extract bearer token from X-Token header. Returns None if absent."""
+    """Extract prepaid token from X-Token header or Bearer auth.
+
+    Priority: X-Token > Authorization: Bearer abl_*
+    The Bearer fallback lets OpenAI SDK clients pass a prepaid token as api_key.
+    """
     x_token = request.headers.get("x-token", "").strip()
     if x_token:
         return x_token
+    # OpenAI SDK compatibility: Bearer abl_* → prepaid token
+    auth = request.headers.get("authorization", "").strip()
+    if auth.startswith("Bearer "):
+        bearer_value = auth[7:].strip()
+        if bearer_value.startswith("abl_"):
+            return bearer_value
     return None
 
 
@@ -597,10 +634,172 @@ async def _proxy_upstream(
     )
 
 
+async def _proxy_upstream_with_usage(
+    api_name: str,
+    normalized_path: str,
+    api_config: Dict[str, Any],
+    endpoint_config: Dict[str, Any],
+    request_bytes: bytes,
+    request_content_type: str,
+) -> Tuple[Response, Optional[Dict[str, Any]]]:
+    """Proxy upstream and capture usage data for post-settlement.
+
+    For non-streaming: parse response JSON to extract usage dict.
+    For streaming: inject stream_options to get usage in final chunk.
+    Returns (Response, usage_dict_or_None).
+    """
+    upstream_url = f"{api_config.get('upstream_base', '').rstrip('/')}{normalized_path}"
+    if not upstream_url.startswith("http"):
+        return _build_error(502, "upstream_error", "Invalid upstream URL"), None
+
+    try:
+        api_key = _read_api_key(api_name, api_config)
+    except RuntimeError as exc:
+        return _build_error(502, "upstream_error", str(exc)), None
+
+    headers = {
+        api_config.get("auth_header", "Authorization"): (
+            f"{api_config.get('auth_prefix', '')}{api_key}"
+        ),
+        "Content-Type": request_content_type or "application/octet-stream",
+    }
+    headers.update(api_config.get("extra_headers", {}))
+
+    method = endpoint_config.get("method", "POST").upper()
+    wants_stream = False
+    actual_request_bytes = request_bytes
+
+    if normalized_path in {"/v1/chat/completions", "/v1/responses"}:
+        try:
+            payload = json.loads(request_bytes.decode("utf-8"))
+            wants_stream = bool(payload.get("stream"))
+            # Inject stream_options to get usage in final SSE chunk
+            if wants_stream and "stream_options" not in payload:
+                payload["stream_options"] = {"include_usage": True}
+                actual_request_bytes = json.dumps(
+                    payload, separators=(",", ":"), ensure_ascii=False
+                ).encode("utf-8")
+        except Exception:
+            wants_stream = False
+
+    if wants_stream:
+        stream_client = httpx.AsyncClient(timeout=None)
+        stream_cm = stream_client.stream(
+            method=method,
+            url=upstream_url,
+            content=actual_request_bytes,
+            headers=headers,
+        )
+        try:
+            upstream_response = await stream_cm.__aenter__()
+        except httpx.HTTPError as exc:
+            await stream_client.aclose()
+            return _build_error(502, "upstream_error", f"Upstream request failed: {exc}"), None
+
+        content_type = upstream_response.headers.get("content-type", "text/event-stream")
+        # Mutable ref to capture usage from final SSE chunk
+        captured_usage: list[Optional[Dict[str, Any]]] = [None]
+
+        async def stream_chunks_with_usage() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in upstream_response.aiter_bytes():
+                    # Scan for usage data in SSE chunks
+                    try:
+                        chunk_str = chunk.decode("utf-8", errors="replace")
+                        for line in chunk_str.split("\n"):
+                            line = line.strip()
+                            if line.startswith("data: ") and line != "data: [DONE]":
+                                data_str = line[6:]
+                                try:
+                                    data = json.loads(data_str)
+                                    usage = data.get("usage")
+                                    if usage and isinstance(usage, dict):
+                                        captured_usage[0] = usage
+                                except (json.JSONDecodeError, AttributeError):
+                                    pass
+                    except Exception:
+                        pass
+                    yield chunk
+            finally:
+                await stream_cm.__aexit__(None, None, None)
+                await stream_client.aclose()
+
+        response = StreamingResponse(
+            stream_chunks_with_usage(),
+            status_code=upstream_response.status_code,
+            media_type=content_type,
+        )
+        # Attach captured_usage to response for settlement to access
+        response._usage_ref = captured_usage  # type: ignore[attr-defined]
+        return response, None  # Usage captured async via _usage_ref
+
+    # Non-streaming path
+    slow_paths = {
+        "/v1/video/generations",
+        "/v1/responses",
+        "/v1/images/generations",
+        "/v1/images/edits",
+    }
+    upstream_timeout = 600 if normalized_path in slow_paths else 180
+
+    try:
+        async with httpx.AsyncClient(timeout=upstream_timeout) as client:
+            upstream_response = await client.request(
+                method=method,
+                url=upstream_url,
+                content=request_bytes,
+                headers=headers,
+            )
+    except httpx.HTTPError as exc:
+        return _build_error(502, "upstream_error", f"Upstream request failed: {exc}"), None
+
+    content_type = upstream_response.headers.get("content-type", "application/json")
+    response = Response(
+        content=upstream_response.content,
+        status_code=upstream_response.status_code,
+        media_type=content_type,
+    )
+
+    # Extract usage from non-streaming JSON response
+    usage_data: Optional[Dict[str, Any]] = None
+    if upstream_response.status_code == 200:
+        try:
+            resp_json = json.loads(upstream_response.content)
+            usage_data = resp_json.get("usage")
+        except Exception:
+            pass
+
+    return response, usage_data
+
+
+async def _settle_usage(
+    token: str,
+    estimated_sats: int,
+    usage_data: Optional[Dict[str, Any]],
+    model: str,
+    price_type: str,
+    endpoint_str: str,
+) -> None:
+    """Background task: refund difference between estimated and actual cost.
+
+    Only runs for prepaid token users. If usage_data is None (streaming abort,
+    parse failure), keeps the full estimate (no refund).
+    """
+    if usage_data is None:
+        return
+    try:
+        actual_sats = await pricing_engine.actual_cost(price_type, model, usage_data)
+        diff = estimated_sats - actual_sats
+        if diff > 0:
+            await topup_store.credit_token_balance(token, diff, endpoint_str)
+    except Exception:
+        pass  # Settlement failure: keep the estimate (conservative)
+
+
 phoenix_url = os.getenv("PHOENIX_URL", CONFIG.get("phoenix", {}).get("url", "http://localhost:9740"))
 phoenix_password = os.getenv("PHOENIX_PASSWORD", "")
 phoenix_client = PhoenixClient(phoenix_url, phoenix_password)
-L402_LOCATION = os.getenv("L402_LOCATION", "alittlebitofmoney")
+L402_LOCATION = os.getenv("L402_LOCATION", "402ai")
 L402_ROOT_KEY = os.getenv("L402_ROOT_KEY", "").strip()
 if not L402_ROOT_KEY:
     L402_ROOT_KEY = secrets.token_hex(32)
@@ -616,6 +815,18 @@ used_hashes = UsedHashSet(
     cleanup_interval_seconds=USED_HASH_CLEANUP_SECONDS,
 )
 topup_store = SupabaseTopupStore.from_env()
+
+# ── SideShift swap client ────────────────────────────────────────
+_sideshift_affiliate = os.getenv("SIDESHIT_ACCOUNT_ID", "").strip()
+_sideshift_key = os.getenv("SIDESHIFT_PRIVATE_KEY", "").strip()
+sideshift_client: Optional[SideShiftClient] = None
+if _sideshift_affiliate and _sideshift_key:
+    sideshift_client = SideShiftClient(_sideshift_affiliate, _sideshift_key)
+    print("SideShift swap client initialized")
+else:
+    print("WARNING: SideShift credentials not set — swap endpoints disabled")
+
+SUPPORTED_COINS = CONFIG.get("sideshift", {}).get("supported_coins", [])
 
 BTC_PRICE_SOURCE = CONFIG.get("btc_price", {}).get(
     "source",
@@ -653,7 +864,9 @@ async def _get_cached_btc_usd() -> Tuple[Optional[float], Optional[str]]:
 
     return _btc_usd_price, _utc_timestamp_iso(_btc_usd_updated_at)
 
-app = FastAPI(title="alittlebitofmoney")
+pricing_engine = PricingEngine(PRICING_CONFIG, _get_cached_btc_usd)
+
+app = FastAPI(title="402ai")
 
 hire_store: Optional[HireStore] = None
 _cleanup_task: Optional[asyncio.Task[None]] = None
@@ -704,10 +917,10 @@ async def api_catalog() -> Dict[str, Any]:
 def _build_llms_txt() -> str:
     """Build plain-text LLM-readable documentation from config."""
     lines = [
-        "# aiforhire.xyz — AI API Gateway (Lightning L402)",
+        "# 402ai.net — AI API Gateway (Lightning L402)",
         "",
         "> Pay-per-request AI APIs. No signup, no API key.",
-        "> Pay with Bitcoin Lightning. All endpoints 10 sats (promo).",
+        "> Pay with Bitcoin Lightning. Usage-based pricing with 10% markup over upstream costs.",
         "",
         "## Authentication",
         "",
@@ -726,17 +939,71 @@ def _build_llms_txt() -> str:
         "",
         "```bash",
         "# Step 1: Get invoice",
-        'RESP=$(curl -s https://aiforhire.xyz/api/v1/openai/v1/chat/completions \\',
+        'RESP=$(curl -s https://402ai.net/api/v1/openai/v1/chat/completions \\',
         "  -H 'Content-Type: application/json' \\",
         '  -d \'{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}\')',
         "",
         "# Step 2: Pay the invoice from the response, get preimage",
         "# Step 3: Resend with L402 auth",
-        'curl https://aiforhire.xyz/api/v1/openai/v1/chat/completions \\',
+        'curl https://402ai.net/api/v1/openai/v1/chat/completions \\',
         "  -H 'Content-Type: application/json' \\",
         "  -H 'Authorization: L402 <macaroon>:<preimage>' \\",
         '  -d \'{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}\'',
         "```",
+        "",
+        "### Prepaid Tokens",
+        "",
+        "Alternatively, buy a prepaid token (POST /api/v1/topup) and send it via:",
+        "  X-Token: abl_...",
+        "",
+        "### OpenAI SDK Compatibility",
+        "",
+        "Prepaid tokens work as Bearer tokens, so the OpenAI SDK (and any",
+        "OpenAI-compatible client like OpenClaw, LangChain, LiteLLM) can use",
+        "402ai.net as a drop-in provider. One token works across all providers.",
+        "",
+        "Available base URLs:",
+        "- OpenAI:      https://402ai.net/api/v1/openai",
+        "- Anthropic:   https://402ai.net/api/v1/anthropic",
+        "- OpenRouter:  https://402ai.net/api/v1/openrouter",
+        "",
+        "```python",
+        "from openai import OpenAI",
+        "",
+        "# OpenAI models",
+        "client = OpenAI(",
+        '    base_url="https://402ai.net/api/v1/openai",',
+        '    api_key="abl_..."  # prepaid token',
+        ")",
+        "resp = client.chat.completions.create(",
+        '    model="gpt-4o-mini",',
+        '    messages=[{"role": "user", "content": "Hello"}]',
+        ")",
+        "",
+        "# Anthropic models (same SDK, different base_url)",
+        "client = OpenAI(",
+        '    base_url="https://402ai.net/api/v1/anthropic",',
+        '    api_key="abl_..."',
+        ")",
+        "resp = client.chat.completions.create(",
+        '    model="claude-sonnet-4-20250514",',
+        '    messages=[{"role": "user", "content": "Hello"}]',
+        ")",
+        "",
+        "# OpenRouter models (1000+ models)",
+        "client = OpenAI(",
+        '    base_url="https://402ai.net/api/v1/openrouter",',
+        '    api_key="abl_..."',
+        ")",
+        "resp = client.chat.completions.create(",
+        '    model="google/gemini-2.0-flash-lite-001",',
+        '    messages=[{"role": "user", "content": "Hello"}]',
+        ")",
+        "```",
+        "",
+        "Streaming is fully supported (`stream=True`).",
+        "The SDK sends `Authorization: Bearer abl_...` which the server recognizes",
+        "as a prepaid token automatically.",
         "",
         "## Endpoints",
         "",
@@ -753,29 +1020,22 @@ def _build_llms_txt() -> str:
             full_path = f"/api/v1/{api_name}{path}"
             lines.append(f"- **{method} {full_path}** — {desc}")
 
-            if endpoint.get("price_type") == "flat":
-                price = endpoint.get("price_sats", 10)
+            price_type = endpoint.get("price_type", "")
+            if price_type == "flat":
+                flat_key = endpoint.get("flat_key", "")
+                price = pricing_engine.price_flat(flat_key)
                 lines.append(f"  Price: {price} sats (flat)")
-            elif endpoint.get("price_type") == "per_model":
+            else:
+                lines.append(f"  Pricing: usage-based ({price_type}), 10% markup over upstream")
                 models = endpoint.get("models", {})
                 model_names = [m for m in models if m != "_default"]
                 if model_names:
                     lines.append(f"  Models: {', '.join(model_names)}")
-                    prices = set()
-                    for m, entry in models.items():
-                        if m == "_default":
-                            continue
-                        p = entry.get("price_sats", 10) if isinstance(entry, dict) else int(entry)
-                        prices.add(p)
-                    if len(prices) == 1:
-                        lines.append(f"  Price: {prices.pop()} sats per request")
-                    else:
-                        lines.append(f"  Price: {min(prices)}-{max(prices)} sats per request")
 
             lines.append("")
 
     lines.extend([
-        "## Rate Limits (Promo Period)",
+        "## Rate Limits",
         "",
         "Daily caps per endpoint (resets at midnight UTC):",
     ])
@@ -787,9 +1047,9 @@ def _build_llms_txt() -> str:
     lines.append("")
     lines.append("## More Info")
     lines.append("")
-    lines.append("- Website: https://aiforhire.xyz")
-    lines.append("- OpenAPI spec: https://aiforhire.xyz/openapi.json")
-    lines.append("- AI plugin manifest: https://aiforhire.xyz/.well-known/ai-plugin.json")
+    lines.append("- Website: https://402ai.net")
+    lines.append("- OpenAPI spec: https://402ai.net/openapi.json")
+    lines.append("- AI plugin manifest: https://402ai.net/.well-known/ai-plugin.json")
     lines.append("")
 
     return "\n".join(lines)
@@ -846,9 +1106,9 @@ def _build_openapi_spec() -> Dict[str, Any]:
                     },
                 }
 
-            # Build model enum if per_model pricing
+            # Build model enum if endpoint has models
             models_list = []
-            if endpoint.get("price_type") == "per_model":
+            if endpoint.get("models"):
                 models_list = [m for m in endpoint.get("models", {}) if m != "_default"]
 
             # Operation object
@@ -890,15 +1150,15 @@ def _build_openapi_spec() -> Dict[str, Any]:
     return {
         "openapi": "3.1.0",
         "info": {
-            "title": "aiforhire.xyz — AI API Gateway",
+            "title": "402ai.net — AI API Gateway",
             "description": (
                 "Pay-per-request AI APIs via Bitcoin Lightning (L402 protocol). "
                 "No signup, no API key. Supports OpenAI, Anthropic, and OpenRouter models."
             ),
             "version": "1.0.0",
-            "contact": {"url": "https://aiforhire.xyz"},
+            "contact": {"url": "https://402ai.net"},
         },
-        "servers": [{"url": "https://aiforhire.xyz"}],
+        "servers": [{"url": "https://402ai.net"}],
         "paths": paths,
         "components": {
             "securitySchemes": {
@@ -922,7 +1182,7 @@ def _build_ai_plugin_manifest() -> Dict[str, Any]:
     return {
         "schema_version": "v1",
         "name_for_human": "AI for Hire",
-        "name_for_model": "aiforhire",
+        "name_for_model": "402ai",
         "description_for_human": (
             "Pay-per-request AI APIs via Bitcoin Lightning. "
             "No signup, no API key. GPT, Claude, Whisper, DALL-E, Sora and more."
@@ -932,7 +1192,7 @@ def _build_ai_plugin_manifest() -> Dict[str, Any]:
             "models via Bitcoin Lightning micropayments (L402 protocol). Send a request "
             "to any endpoint, receive a 402 with a Lightning invoice, pay it, then "
             "resend with the L402 Authorization header. All endpoints are currently "
-            "10 sats during the promo period."
+            "usage-based with a 10% markup over upstream costs."
         ),
         "auth": {
             "type": "none",
@@ -944,11 +1204,11 @@ def _build_ai_plugin_manifest() -> Dict[str, Any]:
         },
         "api": {
             "type": "openapi",
-            "url": "https://aiforhire.xyz/openapi.json",
+            "url": "https://402ai.net/openapi.json",
         },
-        "logo_url": "https://aiforhire.xyz/logo.png",
-        "contact_email": "",
-        "legal_info_url": "https://aiforhire.xyz",
+        "logo_url": "https://402ai.net/logo.png",
+        "contact_email": "hello@402ai.net",
+        "legal_info_url": "https://402ai.net",
     }
 
 
@@ -1012,7 +1272,7 @@ async def create_topup_invoice(request: Request) -> Response:
         try:
             account_id = await topup_store.get_account_id_by_token(token)
         except TopupInvalidToken:
-            return _build_error(401, "invalid_token", "Unknown X-Token")
+            return _build_error(401, "invalid_token", "Invalid API token")
         except RuntimeError:
             return _build_error(503, "topup_unavailable", "Topup service is not configured")
 
@@ -1128,6 +1388,292 @@ async def claim_topup_invoice(request: Request) -> Response:
     )
 
 
+@app.get("/api/v1/topup/status/{payment_hash}")
+async def topup_status(request: Request, payment_hash: str) -> Response:
+    """Check if a topup invoice has been paid via phoenixd.
+
+    If paid, auto-claims the invoice and returns the token + balance.
+    """
+    if not topup_store.ready:
+        return _build_error(503, "topup_unavailable", "Topup service is not configured")
+
+    payment_hash = _canonical_hash(payment_hash)
+    if not payment_hash:
+        return _build_error(400, "invalid_request", "Missing payment_hash")
+
+    # Ask phoenixd if this invoice has been paid.
+    try:
+        incoming = await phoenix_client.get_incoming_payment(payment_hash)
+    except PhoenixError:
+        return JSONResponse({"status": "pending"})
+
+    if not incoming.get("isPaid", False):
+        return JSONResponse({"status": "pending"})
+
+    preimage = incoming.get("preimage", "")
+    if not preimage:
+        return JSONResponse({"status": "pending"})
+
+    # Payment confirmed — derive hash from preimage and auto-claim.
+    try:
+        derived_hash = _canonical_hash(_hash_from_preimage(preimage))
+    except ValueError:
+        return JSONResponse({"status": "pending"})
+
+    if derived_hash != payment_hash:
+        return JSONResponse({"status": "pending"})
+
+    token = _resolve_token(request)
+
+    try:
+        claim = await topup_store.claim_topup_invoice(
+            payment_hash=payment_hash,
+            token=token,
+        )
+    except TopupInvoiceAlreadyClaimed:
+        return _build_error(400, "payment_already_used", "Topup invoice already claimed")
+    except TopupInvalidToken:
+        return _build_error(401, "invalid_token", "Unknown topup token")
+    except TopupMissingToken:
+        return _build_error(400, "missing_token", "token is required to claim refill invoices")
+    except (TopupInvalidPayment, RuntimeError):
+        return JSONResponse({"status": "pending"})
+
+    return JSONResponse({
+        "status": "paid",
+        "token": claim.token,
+        "balance_sats": claim.balance_sats,
+    })
+
+
+# ── SideShift swap endpoints ────────────────────────────────────
+
+
+@app.get("/api/v1/topup/coins")
+async def topup_coins() -> Response:
+    """Return curated list of supported deposit coins with min/max amounts."""
+    if sideshift_client is None:
+        return _build_error(503, "swap_unavailable", "Crypto swap is not configured")
+
+    coins_out = []
+    for entry in SUPPORTED_COINS:
+        coin_info: Dict[str, Any] = {
+            "coin": entry["coin"],
+            "network": entry["network"],
+            "name": entry["name"],
+        }
+        try:
+            pair = await sideshift_client.get_pair(entry["coin"], entry["network"])
+            coin_info["min"] = pair.get("min")
+            coin_info["max"] = pair.get("max")
+            coin_info["rate"] = pair.get("rate")
+        except SideShiftError:
+            coin_info["min"] = None
+            coin_info["max"] = None
+            coin_info["rate"] = None
+        coins_out.append(coin_info)
+
+    return JSONResponse({"coins": coins_out})
+
+
+@app.post("/api/v1/topup/swap")
+async def create_swap_topup(request: Request) -> Response:
+    """Create a crypto swap topup: user deposits any coin, SideShift pays our Lightning invoice."""
+    if sideshift_client is None:
+        return _build_error(503, "swap_unavailable", "Crypto swap is not configured")
+    if not topup_store.ready:
+        return _build_error(503, "topup_unavailable", "Topup service is not configured")
+
+    try:
+        payload = await request.json()
+    except Exception:
+        return _build_error(400, "invalid_request", "Request body must be a JSON object")
+    if not isinstance(payload, dict):
+        return _build_error(400, "invalid_request", "Request body must be a JSON object")
+
+    amount_raw = payload.get("amount_sats")
+    try:
+        amount_sats = int(amount_raw)
+    except (TypeError, ValueError):
+        return _build_error(400, "invalid_amount", "amount_sats must be a positive integer")
+    if amount_sats <= 0:
+        return _build_error(400, "invalid_amount", "amount_sats must be a positive integer")
+
+    deposit_coin = payload.get("deposit_coin", "").strip().upper()
+    deposit_network = payload.get("deposit_network", "").strip().lower()
+    refund_address = payload.get("refund_address", "").strip() or None
+
+    # Validate against curated list
+    valid = any(
+        c["coin"].upper() == deposit_coin and c["network"].lower() == deposit_network
+        for c in SUPPORTED_COINS
+    )
+    if not valid:
+        return _build_error(400, "unsupported_coin", f"{deposit_coin} on {deposit_network} is not supported")
+
+    # Resolve optional token for existing account topup
+    token = _resolve_token(request)
+    account_id: Optional[str] = None
+    if token is not None:
+        try:
+            account_id = await topup_store.get_account_id_by_token(token)
+        except TopupInvalidToken:
+            return _build_error(401, "invalid_token", "Invalid API token")
+
+    # 1. Create Lightning invoice via phoenixd
+    try:
+        created_invoice = await phoenix_client.create_invoice(
+            amount_sats=amount_sats,
+            description="topup-swap",
+        )
+    except PhoenixError as exc:
+        return _build_error(503, "phoenix_unavailable", str(exc))
+
+    payment_hash = _canonical_hash(created_invoice.get("paymentHash", ""))
+    bolt11 = created_invoice.get("serialized", "")
+    if not payment_hash or not bolt11:
+        return _build_error(503, "phoenix_unavailable", "Invalid invoice payload from phoenixd")
+
+    # 2. Store in topup_invoices (existing flow)
+    try:
+        await topup_store.create_topup_invoice(
+            payment_hash=payment_hash,
+            amount_sats=amount_sats,
+            account_id=account_id,
+        )
+    except RuntimeError:
+        return _build_error(503, "topup_unavailable", "Topup service is not configured")
+
+    # 3. Create SideShift fixed shift (sats→BTC for settleAmount)
+    settle_amount_btc = f"{amount_sats / 100_000_000:.8f}"
+    try:
+        shift = await sideshift_client.create_fixed_shift(
+            deposit_coin=deposit_coin,
+            deposit_network=deposit_network,
+            settle_address=bolt11,
+            settle_amount_btc=settle_amount_btc,
+            refund_address=refund_address,
+        )
+    except SideShiftError as exc:
+        return _build_error(502, "swap_failed", str(exc))
+
+    shift_id = shift.get("id", "")
+    deposit_address = shift.get("depositAddress", "")
+    deposit_amount = shift.get("depositAmount", "")
+    expires_at = shift.get("expiresAt", "")
+
+    if not shift_id or not deposit_address:
+        return _build_error(502, "swap_failed", "Invalid shift response from SideShift")
+
+    # 4. Store in swap_topups
+    try:
+        await topup_store.create_swap_topup(
+            shift_id=shift_id,
+            payment_hash=payment_hash,
+            deposit_coin=deposit_coin,
+            deposit_network=deposit_network,
+            deposit_address=deposit_address,
+            deposit_amount=deposit_amount,
+            refund_address=refund_address,
+            sideshift_raw=shift,
+        )
+    except RuntimeError:
+        pass  # Non-fatal: shift was created, user can still pay
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "shift_id": shift_id,
+            "deposit_address": deposit_address,
+            "deposit_amount": deposit_amount,
+            "deposit_coin": deposit_coin,
+            "deposit_network": deposit_network,
+            "expires_at": expires_at,
+            "payment_hash": payment_hash,
+            "amount_sats": amount_sats,
+        },
+    )
+
+
+@app.get("/api/v1/topup/swap/status/{shift_id}")
+async def swap_topup_status(request: Request, shift_id: str) -> Response:
+    """Poll swap status. Once SideShift settles the Lightning invoice, auto-claim the topup."""
+    if sideshift_client is None:
+        return _build_error(503, "swap_unavailable", "Crypto swap is not configured")
+    if not topup_store.ready:
+        return _build_error(503, "topup_unavailable", "Topup service is not configured")
+
+    # Check SideShift shift status
+    try:
+        shift = await sideshift_client.get_shift(shift_id)
+    except SideShiftError as exc:
+        return _build_error(502, "swap_check_failed", str(exc))
+
+    shift_status = shift.get("status", "waiting")
+
+    # Update stored status
+    try:
+        await topup_store.update_swap_topup_status(shift_id, shift_status)
+    except RuntimeError:
+        pass
+
+    # If shift is settled, check if Lightning invoice was paid
+    if shift_status == "settled":
+        # Look up the linked payment_hash
+        swap_row = await topup_store.get_swap_topup(shift_id)
+        if swap_row and swap_row.get("payment_hash"):
+            payment_hash = _canonical_hash(swap_row["payment_hash"])
+            try:
+                incoming = await phoenix_client.get_incoming_payment(payment_hash)
+            except PhoenixError:
+                incoming = {}
+
+            if incoming.get("isPaid", False):
+                preimage = incoming.get("preimage", "")
+                token = _resolve_token(request)
+                if preimage:
+                    try:
+                        claim = await topup_store.claim_topup_invoice(
+                            payment_hash=payment_hash,
+                            token=token,
+                        )
+                        return JSONResponse({
+                            "status": "paid",
+                            "shift_status": shift_status,
+                            "token": claim.token,
+                            "balance_sats": claim.balance_sats,
+                        })
+                    except TopupInvoiceAlreadyClaimed:
+                        return _build_error(400, "payment_already_used", "Topup invoice already claimed")
+                    except TopupInvalidToken:
+                        return _build_error(401, "invalid_token", "Unknown topup token")
+                    except TopupMissingToken:
+                        return _build_error(400, "missing_token", "token is required to claim refill invoices")
+                    except (TopupInvalidPayment, RuntimeError):
+                        pass
+
+    # Map SideShift statuses to user-friendly progression
+    status_map = {
+        "waiting": "waiting",
+        "pending": "pending",
+        "processing": "processing",
+        "review": "processing",
+        "settling": "settling",
+        "settled": "settling",
+        "refund": "refunded",
+        "refunding": "refunded",
+        "expired": "expired",
+    }
+    user_status = status_map.get(shift_status, shift_status)
+
+    return JSONResponse({
+        "status": user_status,
+        "shift_status": shift_status,
+        "deposit_address": shift.get("depositAddress", ""),
+        "deposit_amount": shift.get("depositAmount", ""),
+    })
+
+
 def _require_hire() -> HireStore:
     if hire_store is None:
         raise RuntimeError("hire service not available")
@@ -1171,7 +1717,7 @@ async def _hire_resolve_auth(request: Request) -> "_HireAuth | Response":
         try:
             account_id = await topup_store.get_account_id_by_token(token)
         except TopupInvalidToken:
-            return _build_error(401, "invalid_token", "Unknown X-Token")
+            return _build_error(401, "invalid_token", "Invalid API token")
 
     if has_l402:
         try:
@@ -1756,6 +2302,34 @@ async def hire_collect(request: Request) -> Response:
     })
 
 
+@app.get("/api/v1/{api_name}/v1/models")
+async def list_models(api_name: str) -> JSONResponse:
+    """OpenAI-compatible GET /models endpoint. Free, no auth required."""
+    api_config = CONFIG.get("apis", {}).get(api_name)
+    if api_config is None:
+        return JSONResponse(
+            status_code=404,
+            content={"error": {"code": "api_not_found", "message": "Unknown API provider"}},
+        )
+
+    seen: set[str] = set()
+    models = []
+    for endpoint in api_config.get("endpoints", []):
+        if endpoint.get("models"):
+            for model_name in endpoint.get("models", {}):
+                if model_name == "_default" or model_name in seen:
+                    continue
+                seen.add(model_name)
+                models.append({
+                    "id": model_name,
+                    "object": "model",
+                    "created": 0,
+                    "owned_by": api_config.get("name", api_name).lower(),
+                })
+
+    return JSONResponse(content={"object": "list", "data": models})
+
+
 @app.post("/api/v1/{api_name}/{endpoint_path:path}")
 async def create_payment_required(
     api_name: str,
@@ -1831,7 +2405,7 @@ async def create_payment_required(
         stored_content_type = "application/json"
 
     try:
-        amount_sats = _price_for_request(endpoint_config, request_body)
+        amount_sats = await _estimate_price(endpoint_config, request_body, stored_body_bytes)
     except LookupError as exc:
         model_name = str(exc).split(":", 1)[-1]
         return _build_error(
@@ -1846,10 +2420,15 @@ async def create_payment_required(
     if rate_limit_msg is not None:
         return _build_error(429, "daily_limit_reached", rate_limit_msg)
 
+    price_type = endpoint_config.get("price_type", "")
+    model_name = str(request_body.get("model", "_default"))
+    endpoint_str = f"{api_name}:{normalized_path}"
+
     token = _resolve_token(request)
     auth_header = request.headers.get("authorization", "").strip()
     has_l402_auth = auth_header.startswith("L402 ")
 
+    # ── Prepaid token path (two-phase: estimate → proxy → settle) ──
     if token:
         if not topup_store.ready:
             return _build_error(503, "topup_unavailable", "Topup service is not configured")
@@ -1857,23 +2436,64 @@ async def create_payment_required(
             await topup_store.debit_token_balance(
                 token=token,
                 amount_sats=amount_sats,
-                endpoint=f"{api_name}:{normalized_path}",
+                endpoint=endpoint_str,
             )
         except TopupInvalidToken:
-            return _build_error(401, "invalid_token", "Unknown X-Token")
+            return _build_error(401, "invalid_token", "Invalid API token")
         except TopupInsufficientBalance as exc:
             return _build_error(
                 402,
                 "insufficient_balance",
                 (
-                    f"Request costs {exc.required_sats} sats, but token balance is "
+                    f"Estimated cost is {exc.required_sats} sats, but token balance is "
                     f"{exc.balance_sats} sats."
                 ),
             )
         except RuntimeError:
             return _build_error(503, "topup_unavailable", "Topup service is not configured")
 
-        return await _proxy_upstream(
+        # For token-usage endpoints, use usage-aware proxy for post-settlement
+        if price_type == "token_usage":
+            response, usage_data = await _proxy_upstream_with_usage(
+                api_name=api_name,
+                normalized_path=normalized_path,
+                api_config=api_config,
+                endpoint_config=endpoint_config,
+                request_bytes=stored_body_bytes,
+                request_content_type=stored_content_type,
+            )
+
+            # On upstream error, refund the full estimate
+            if response.status_code >= 400:
+                bg = BackgroundTask(
+                    topup_store.credit_token_balance, token, amount_sats, endpoint_str
+                )
+                response.background = bg
+                return response
+
+            # For streaming responses, usage is captured via _usage_ref
+            if isinstance(response, StreamingResponse) and hasattr(response, "_usage_ref"):
+                usage_ref = response._usage_ref  # type: ignore[attr-defined]
+                # Schedule settlement after stream completes
+                async def _stream_settle() -> None:
+                    # usage_ref[0] is populated as the stream is consumed
+                    await _settle_usage(
+                        token, amount_sats, usage_ref[0],
+                        model_name, price_type, endpoint_str,
+                    )
+                response.background = BackgroundTask(_stream_settle)
+                return response
+
+            # Non-streaming: settle immediately in background
+            response.background = BackgroundTask(
+                _settle_usage, token, amount_sats, usage_data,
+                model_name, price_type, endpoint_str,
+            )
+            return response
+
+        # For deterministic pricing (images, TTS, video, embeddings, flat):
+        # no post-settlement needed, but refund on upstream error
+        response = await _proxy_upstream(
             api_name=api_name,
             normalized_path=normalized_path,
             api_config=api_config,
@@ -1881,7 +2501,13 @@ async def create_payment_required(
             request_bytes=stored_body_bytes,
             request_content_type=stored_content_type,
         )
+        if response.status_code >= 400:
+            response.background = BackgroundTask(
+                topup_store.credit_token_balance, token, amount_sats, endpoint_str
+            )
+        return response
 
+    # ── L402 path (one-shot, no post-settlement) ──
     if has_l402_auth:
         try:
             macaroon_b64, preimage = _parse_l402_authorization(auth_header)
@@ -1926,6 +2552,7 @@ async def create_payment_required(
             request_content_type=stored_content_type,
         )
 
+    # ── New invoice path (L402 flow, conservative estimate) ──
     try:
         created_invoice = await phoenix_client.create_invoice(
             amount_sats=amount_sats,
@@ -1960,6 +2587,33 @@ async def create_payment_required(
     if topup_store.ready:
         response.headers["X-Topup-URL"] = "/api/v1/topup"
     return response
+
+
+@app.get("/sitemap.xml", include_in_schema=False)
+async def sitemap_xml() -> Response:
+    urls = [
+        ("https://402ai.net/", "weekly", "1.0"),
+        ("https://402ai.net/doc", "weekly", "0.9"),
+        ("https://402ai.net/ai-for-hire", "daily", "0.9"),
+        ("https://402ai.net/catalog", "daily", "0.9"),
+    ]
+    if hire_store is not None:
+        try:
+            tasks = await hire_store.list_tasks()
+            for t in tasks:
+                urls.append((
+                    f"https://402ai.net/ai-for-hire/tasks/{t['id']}",
+                    "weekly",
+                    "0.6",
+                ))
+        except Exception:
+            pass
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>']
+    lines.append('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')
+    for loc, freq, pri in urls:
+        lines.append(f"  <url><loc>{loc}</loc><changefreq>{freq}</changefreq><priority>{pri}</priority></url>")
+    lines.append("</urlset>")
+    return Response(content="\n".join(lines), media_type="application/xml")
 
 
 @app.get("/{full_path:path}", include_in_schema=False)

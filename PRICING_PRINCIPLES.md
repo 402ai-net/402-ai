@@ -1,6 +1,6 @@
 # Pricing Principles
 
-A reference document for setting and adjusting prices on alittlebitofmoney.com.
+A reference document for setting and adjusting prices on 402ai.net.
 
 ## 1. Never Lose Money on Average
 

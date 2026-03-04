@@ -1,16 +1,28 @@
-# alittlebitofmoney – API configuration
+# 402ai – API configuration
 #
-# PROMO PRICING: 10 sats flat for all endpoints.
-# Daily call caps enforce loss limits (see server.py DAILY_RATE_LIMITS).
-# Original pricing preserved in comments for when promo ends.
-#
-# All prices in satoshis. USD shown in catalog is derived at runtime.
+# USAGE-BASED PRICING: All costs derived from pricing.yaml upstream rates
+# + configurable markup. Prices converted to sats at runtime via live BTC/USD.
+# See pricing.yaml for the single source of truth on rates.
 
 max_request_bytes: 32768        # 32KB default for JSON endpoints
 invoice_expiry: 600             # 10 minutes
 
 phoenix:
   url: "http://localhost:9740"
+
+sideshift:
+  supported_coins:
+    - {coin: BTC, network: bitcoin, name: "Bitcoin (on-chain)"}
+    - {coin: ETH, network: ethereum, name: "Ethereum"}
+    - {coin: USDC, network: ethereum, name: "USDC (Ethereum)"}
+    - {coin: USDC, network: solana, name: "USDC (Solana)"}
+    - {coin: USDT, network: tron, name: "USDT (Tron)"}
+    - {coin: USDT, network: ethereum, name: "USDT (Ethereum)"}
+    - {coin: SOL, network: solana, name: "Solana"}
+    - {coin: XMR, network: monero, name: "Monero"}
+    - {coin: DOGE, network: dogecoin, name: "Dogecoin"}
+    - {coin: LTC, network: litecoin, name: "Litecoin"}
+    - {coin: AVAX, network: avax, name: "Avalanche"}
 
 btc_price:
   source: "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd"
@@ -29,12 +41,12 @@ apis:
 
       # ── Chat Completions ──────────────────────────────────────────
       # POST /v1/chat/completions
-      # Caps: 32KB input (~8K tokens), max_output_tokens per model.
-      # Worst-case = (8K × input_rate) + (max_out × output_rate).
+      # Priced by estimated token usage (input heuristic + max_output cap).
+      # Prepaid tokens get post-settlement refund for actual usage.
       - path: "/v1/chat/completions"
         method: POST
         description: "Chat completions (text, vision, structured output)"
-        price_type: per_model
+        price_type: token_usage
         example:
           content_type: json
           body:
@@ -51,130 +63,61 @@ apis:
                   content: "Say hello in five words."
             error_keyword: "model"
         models:
-
           # ── GPT-5 family ──
-          # GPT-5.2 – flagship ($1.75/$10 per 1M)
-          # worst: 8K×$1.75/1M + 4K×$10/1M = $0.014+$0.04 = $0.054 → 57 sats. 3x→170
           gpt-5.2:
-            price_sats: 10
             max_output_tokens: 4000
-
-          # GPT-5.1 ($1.50/$10 per 1M est.)
-          # worst: ~$0.052 → 55 sats. 3x→165
           gpt-5.1:
-            price_sats: 10
             max_output_tokens: 4000
-
-          # GPT-5 ($1.25/$10 per 1M)
-          # worst: 8K×$1.25/1M + 4K×$10/1M = $0.01+$0.04 = $0.05 → 53 sats. 3x→158
           gpt-5:
-            price_sats: 10
             max_output_tokens: 4000
-
-          # GPT-5-mini ($0.25/$2 per 1M)
-          # worst: $0.002+$0.008 = $0.01 → 11 sats. 3x→32
           gpt-5-mini:
-            price_sats: 10
             max_output_tokens: 4000
-
-          # GPT-5-nano ($0.05/$0.40 per 1M)
-          # worst: $0.0004+$0.0016 = $0.002 → 2 sats. Lightning floor.
           gpt-5-nano:
-            price_sats: 10
             max_output_tokens: 4000
 
           # ── GPT-4.1 family ──
-          # GPT-4.1 ($2/$8 per 1M)
-          # worst: $0.016+$0.032 = $0.048 → 51 sats. 3x→152
           gpt-4.1:
-            price_sats: 10
             max_output_tokens: 4000
-
-          # GPT-4.1-mini ($0.40/$1.60 per 1M)
-          # worst: $0.0032+$0.0064 = $0.0096 → 10 sats. 3x→30
           gpt-4.1-mini:
-            price_sats: 10
             max_output_tokens: 4000
-
-          # GPT-4.1-nano ($0.10/$0.40 per 1M)
-          # worst: $0.0008+$0.0016 = $0.0024 → 3 sats. Lightning floor.
           gpt-4.1-nano:
-            price_sats: 10
             max_output_tokens: 4000
 
           # ── GPT-4o family ──
-          # GPT-4o ($2.50/$10 per 1M)
-          # worst: $0.02+$0.04 = $0.06 → 63 sats. 3x→190
           gpt-4o:
-            price_sats: 10
             max_output_tokens: 4000
-
-          # GPT-4o-mini ($0.15/$0.60 per 1M)
-          # worst: $0.0012+$0.0024 = $0.0036 → 4 sats. Lightning floor.
           gpt-4o-mini:
-            price_sats: 10
             max_output_tokens: 4000
 
           # ── O-series reasoning models ──
-          # These use reasoning tokens billed as output; cap includes reasoning.
-
-          # o4-mini ($1.10/$4.40 per 1M) – max 16K output (incl. reasoning)
-          # worst: $0.0088+$0.0704 = $0.079 → 83 sats. 2x→166
+          # Reasoning tokens billed as output; cap includes reasoning.
           o4-mini:
-            price_sats: 10
             max_output_tokens: 16000
-
-          # o3 ($2/$8 per 1M) – max 16K output
-          # worst: $0.016+$0.128 = $0.144 → 152 sats. 2x→303
           o3:
-            price_sats: 10
             max_output_tokens: 16000
-
-          # o3-mini ($1.10/$4.40 per 1M) – max 16K output
-          # worst: $0.0088+$0.0704 = $0.079 → 83 sats. 2x→166
           o3-mini:
-            price_sats: 10
             max_output_tokens: 16000
-
-          # o3-pro ($20/$80 per 1M) – max 8K output (expensive model, tighter cap)
-          # worst: $0.16+$0.64 = $0.80 → 842 sats. 1.5x→1263
           o3-pro:
-            price_sats: 10
             max_output_tokens: 8000
-
-          # o1 ($15/$60 per 1M) – max 8K output
-          # worst: $0.12+$0.48 = $0.60 → 632 sats. 2x→1263
           o1:
-            price_sats: 10
             max_output_tokens: 8000
-
-          # o1-mini ($1.10/$4.40 per 1M est.) – max 16K output
           o1-mini:
-            price_sats: 10
             max_output_tokens: 16000
-
-          # o1-pro ($150/$600 per 1M) – max 4K output (very expensive, tight cap)
-          # worst: $1.20+$2.40 = $3.60 → 3789 sats. 1.5x→5684
           o1-pro:
-            price_sats: 10
             max_output_tokens: 4000
 
           # Default / fallback
           _default:
-            price_sats: 10
             max_output_tokens: 4000
 
 
       # ── Responses API ─────────────────────────────────────────────
       # POST /v1/responses
-      # The new agentic API. Supports tools (web search, file search,
-      # code interpreter, image gen, video gen). Priced per-model since
-      # the underlying model determines token costs. Tool usage costs
-      # are absorbed into our markup.
+      # The new agentic API. Priced by token usage like chat completions.
       - path: "/v1/responses"
         method: POST
         description: "Responses API (agentic, tools, web search, video generation via Sora)"
-        price_type: per_model
+        price_type: token_usage
         example:
           content_type: json
           body:
@@ -188,70 +131,50 @@ apis:
             error_keyword: "model"
         models:
           gpt-5.2:
-            price_sats: 10
             max_output_tokens: 4000
           gpt-5.1:
-            price_sats: 10
             max_output_tokens: 4000
           gpt-5:
-            price_sats: 10
             max_output_tokens: 4000
           gpt-5-mini:
-            price_sats: 10
             max_output_tokens: 4000
           gpt-5-nano:
-            price_sats: 10
             max_output_tokens: 4000
           gpt-4.1:
-            price_sats: 10
             max_output_tokens: 4000
           gpt-4.1-mini:
-            price_sats: 10
             max_output_tokens: 4000
           gpt-4.1-nano:
-            price_sats: 10
             max_output_tokens: 4000
           gpt-4o:
-            price_sats: 10
             max_output_tokens: 4000
           gpt-4o-mini:
-            price_sats: 10
             max_output_tokens: 4000
           o4-mini:
-            price_sats: 10
             max_output_tokens: 16000
           o3:
-            price_sats: 10
             max_output_tokens: 16000
           o3-mini:
-            price_sats: 10
             max_output_tokens: 16000
           o3-pro:
-            price_sats: 10
             max_output_tokens: 8000
           o1:
-            price_sats: 10
             max_output_tokens: 8000
           o1-mini:
-            price_sats: 10
             max_output_tokens: 16000
           o1-pro:
-            price_sats: 10
             max_output_tokens: 4000
           _default:
-            price_sats: 10
             max_output_tokens: 4000
 
 
       # ── Image Generation ──────────────────────────────────────────
       # POST /v1/images/generations
-      # Forced n=1. Worst case is one high-quality large image.
-      # gpt-image-1.5 high 1536×1024 ≈ $0.20 → 211 sats. 2x→421
-      # dall-e-3 HD 1024×1792 ≈ $0.12 → 126 sats. 2x→252
+      # Deterministic pricing by model/quality/size. No post-settlement.
       - path: "/v1/images/generations"
         method: POST
         description: "Generate images (DALL-E, GPT Image)"
-        price_type: per_model
+        price_type: image_generation
         example:
           content_type: json
           body:
@@ -266,28 +189,22 @@ apis:
               size: "1024x1024"
             error_keyword: "model"
         models:
-          gpt-image-1.5:
-            price_sats: 10
-          gpt-image-1:
-            price_sats: 10
-          gpt-image-1-mini:
-            price_sats: 10
-          dall-e-3:
-            price_sats: 10
-          dall-e-2:
-            price_sats: 10
-          _default:
-            price_sats: 10
+          gpt-image-1.5: {}
+          gpt-image-1: {}
+          gpt-image-1-mini: {}
+          dall-e-3: {}
+          dall-e-2: {}
+          _default: {}
 
 
       # ── Image Editing ─────────────────────────────────────────────
       # POST /v1/images/edits
-      # Similar pricing to generation. Accepts multipart form data.
+      # Same deterministic pricing as generation.
       - path: "/v1/images/edits"
         method: POST
         description: "Edit images (inpainting, outpainting)"
         max_request_bytes: 4194304  # 4MB for image upload
-        price_type: per_model
+        price_type: image_generation
         example:
           content_type: multipart
           fields:
@@ -304,27 +221,22 @@ apis:
               prompt: "Add lightning bolts to the background"
             error_keyword: "image"
         models:
-          gpt-image-1.5:
-            price_sats: 10
-          gpt-image-1:
-            price_sats: 10
-          gpt-image-1-mini:
-            price_sats: 10
-          dall-e-2:
-            price_sats: 10
-          _default:
-            price_sats: 10
+          gpt-image-1.5: {}
+          gpt-image-1: {}
+          gpt-image-1-mini: {}
+          dall-e-2: {}
+          _default: {}
 
 
       # ── Image Variations ──────────────────────────────────────────
       # POST /v1/images/variations
-      # Only DALL-E 2 supports this. Accepts multipart form data.
+      # Only DALL-E 2 supports this. Flat rate.
       - path: "/v1/images/variations"
         method: POST
         description: "Generate image variations (DALL-E 2)"
         max_request_bytes: 4194304  # 4MB for image upload
         price_type: flat
-        price_sats: 10
+        flat_key: image_variations
         example:
           content_type: multipart
           fields:
@@ -342,15 +254,12 @@ apis:
 
       # ── Text-to-Speech ────────────────────────────────────────────
       # POST /v1/audio/speech
-      # Cap: 16KB input ≈ 4000 chars.
-      # TTS-1: $15/1M chars → worst $0.06 → 63 sats. 3x→189
-      # TTS-1-HD: $30/1M chars → worst $0.12 → 126 sats. 2x→252
-      # gpt-4o-mini-tts: ~$0.015/min ≈ $0.06 per 4K chars → 63 sats. 3x→189
+      # Priced by character count × per-1M-char rate.
       - path: "/v1/audio/speech"
         method: POST
         description: "Text-to-speech (multiple voices)"
         max_request_bytes: 16384  # 16KB ≈ 4000 characters
-        price_type: per_model
+        price_type: tts
         example:
           content_type: json
           body:
@@ -365,27 +274,20 @@ apis:
               input: "Hello from the Lightning Network."
             error_keyword: "model"
         models:
-          tts-1:
-            price_sats: 10
-          tts-1-hd:
-            price_sats: 10
-          gpt-4o-mini-tts:
-            price_sats: 10
-          _default:
-            price_sats: 10
+          tts-1: {}
+          tts-1-hd: {}
+          gpt-4o-mini-tts: {}
+          _default: {}
 
 
       # ── Audio Transcription ───────────────────────────────────────
       # POST /v1/audio/transcriptions
-      # Cap: 10MB audio ≈ 10 min.
-      # whisper-1: $0.006/min × 10 = $0.06 → 63 sats. 3x→189
-      # gpt-4o-transcribe: $0.006/min × 10 = $0.06 → 63 sats. 3x→189
-      # gpt-4o-mini-transcribe: $0.003/min × 10 = $0.03 → 32 sats. 3x→95
+      # Priced by estimated audio duration (file size heuristic).
       - path: "/v1/audio/transcriptions"
         method: POST
         description: "Transcribe audio to text (Whisper, GPT-4o)"
         max_request_bytes: 10485760  # 10MB
-        price_type: per_model
+        price_type: audio_transcription
         example:
           content_type: multipart
           fields:
@@ -400,25 +302,21 @@ apis:
               file: "@__E2E_TEXT_FILE__"
             error_keyword: "file"
         models:
-          whisper-1:
-            price_sats: 10
-          gpt-4o-transcribe:
-            price_sats: 10
-          gpt-4o-mini-transcribe:
-            price_sats: 10
-          _default:
-            price_sats: 10
+          whisper-1: {}
+          gpt-4o-transcribe: {}
+          gpt-4o-mini-transcribe: {}
+          _default: {}
 
 
       # ── Audio Translation ─────────────────────────────────────────
       # POST /v1/audio/translations
-      # Translates audio to English text. Same pricing as transcription.
+      # Translates audio to English text. Flat rate.
       - path: "/v1/audio/translations"
         method: POST
         description: "Translate audio to English text"
         max_request_bytes: 10485760  # 10MB
         price_type: flat
-        price_sats: 10
+        flat_key: audio_translations
         example:
           content_type: multipart
           fields:
@@ -436,13 +334,11 @@ apis:
 
       # ── Embeddings ────────────────────────────────────────────────
       # POST /v1/embeddings
-      # Cap: 32KB input ≈ 8K tokens.
-      # text-embedding-3-small: $0.02/1M × 8K = $0.00016 → <1 sat. Floor.
-      # text-embedding-3-large: $0.13/1M × 8K = $0.00104 → 1 sat. Floor.
+      # Priced by estimated input tokens.
       - path: "/v1/embeddings"
         method: POST
         description: "Generate text embeddings"
-        price_type: per_model
+        price_type: embedding
         example:
           content_type: json
           body:
@@ -455,23 +351,20 @@ apis:
               input: "Lightning invoices and preimages"
             error_keyword: "model"
         models:
-          text-embedding-3-small:
-            price_sats: 10
-          text-embedding-3-large:
-            price_sats: 10
-          text-embedding-ada-002:
-            price_sats: 10
-          _default:
-            price_sats: 10
+          text-embedding-3-small: {}
+          text-embedding-3-large: {}
+          text-embedding-ada-002: {}
+          _default: {}
 
 
       # ── Moderations ───────────────────────────────────────────────
       # POST /v1/moderations
-      # Free upstream. We charge the Lightning floor for infra costs.
+      # Free upstream. Flat rate for infra costs.
       - path: "/v1/moderations"
         method: POST
         description: "Content moderation (classify text for policy violations)"
-        price_type: per_model
+        price_type: flat
+        flat_key: moderations
         example:
           content_type: json
           body:
@@ -484,25 +377,19 @@ apis:
               input: "This is a test message for content moderation."
             error_keyword: "model"
         models:
-          omni-moderation-latest:
-            price_sats: 10
-          text-moderation-latest:
-            price_sats: 10
-          text-moderation-stable:
-            price_sats: 10
-          _default:
-            price_sats: 10
+          omni-moderation-latest: {}
+          text-moderation-latest: {}
+          text-moderation-stable: {}
+          _default: {}
 
 
       # ── Video Generation (via Sora) ───────────────────────────────
       # POST /v1/video/generations
-      # Sora 2: $0.10/sec × 12s max = $1.20 → 1263 sats. 2x→2526
-      # Sora 2 Pro: $0.50/sec × 25s max = $12.50 → very expensive
-      # We cap at standard quality for now with reasonable duration limits.
+      # Priced by duration × per-second rate.
       - path: "/v1/video/generations"
         method: POST
         description: "Generate videos (Sora 2)"
-        price_type: per_model
+        price_type: video_generation
         example:
           content_type: json
           body:
@@ -515,18 +402,9 @@ apis:
               prompt: "A golden bitcoin spinning slowly against a starry night sky."
             require_error_message: false
         models:
-          # Sora 2 standard — up to 12s at 720p
-          # worst: 12s × $0.10 = $1.20 → 1263 sats. 2x → 2526
-          sora-2:
-            price_sats: 10
-
-          # Sora 2 Pro — up to 10s at 720p via API
-          # worst: 10s × $0.30 = $3.00 → 3158 sats. 2x → 6316
-          sora-2-pro:
-            price_sats: 10
-
-          _default:
-            price_sats: 10
+          sora-2: {}
+          sora-2-pro: {}
+          _default: {}
 
   openrouter:
     name: "OpenRouter"
@@ -540,11 +418,11 @@ apis:
 
       # ── Chat Completions ──────────────────────────────────────────
       # POST /v1/chat/completions
-      # OpenAI-compatible request/response. Includes OpenRouter platform fee.
+      # OpenAI-compatible. Priced by token usage (includes OpenRouter fee in rates).
       - path: "/v1/chat/completions"
         method: POST
         description: "Chat completions via OpenRouter (multi-provider model routing)"
-        price_type: per_model
+        price_type: token_usage
         example:
           content_type: json
           body:
@@ -560,28 +438,15 @@ apis:
                 - role: "user"
                   content: "Say hello in five words."
         models:
-          # openai/gpt-4o-mini (+ OpenRouter fee). Conservative 3x+ margin.
           "openai/gpt-4o-mini":
-            price_sats: 10
             max_output_tokens: 4000
-
-          # openai/gpt-4.1-mini (+ OpenRouter fee). Conservative 3x+ margin.
           "openai/gpt-4.1-mini":
-            price_sats: 10
             max_output_tokens: 4000
-
-          # anthropic/claude-3.5-haiku (+ OpenRouter fee). Mid-range pricing.
           "anthropic/claude-3.5-haiku":
-            price_sats: 10
             max_output_tokens: 4000
-
-          # anthropic/claude-sonnet-4.5 (+ OpenRouter fee). Premium model.
           "anthropic/claude-sonnet-4.5":
-            price_sats: 10
             max_output_tokens: 4000
-
           _default:
-            price_sats: 10
             max_output_tokens: 4000
 
   anthropic:
@@ -596,11 +461,11 @@ apis:
 
       # ── Chat Completions (OpenAI compatibility) ───────────────────
       # POST /v1/chat/completions
-      # Uses Anthropic OpenAI-compatible endpoint to fit current routing.
+      # Uses Anthropic OpenAI-compatible endpoint. Priced by token usage.
       - path: "/v1/chat/completions"
         method: POST
         description: "Chat completions via Anthropic (OpenAI-compatible endpoint)"
-        price_type: per_model
+        price_type: token_usage
         example:
           content_type: json
           body:
@@ -616,26 +481,13 @@ apis:
                 - role: "user"
                   content: "Say hello in five words."
         models:
-          # Claude 3 Haiku (legacy low-cost option). Floor+ for LN economics.
           claude-3-haiku-20240307:
-            price_sats: 10
             max_output_tokens: 4000
-
-          # Claude Haiku 4.5. Value-tier Anthropic model.
           claude-haiku-4-5-20251001:
-            price_sats: 10
             max_output_tokens: 4000
-
-          # Claude Sonnet 4.6. Premium general model.
           claude-sonnet-4-6:
-            price_sats: 10
             max_output_tokens: 4000
-
-          # Claude Opus 4.6. Expensive flagship; tighter cap.
           claude-opus-4-6:
-            price_sats: 10
             max_output_tokens: 4000
-
           _default:
-            price_sats: 10
             max_output_tokens: 4000

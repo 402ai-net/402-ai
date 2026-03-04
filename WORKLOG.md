@@ -1,6 +1,6 @@
 # WORKLOG
 
-Development history and feature changes for alittlebitofmoney.
+Development history and feature changes for 402ai.
 
 ## 2026-02-24
 

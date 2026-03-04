@@ -1,5 +1,5 @@
 {
-  "name": "alittlebitofmoney-frontend",
+  "name": "402ai-frontend",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,8 +9,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "qrcode.react": "^4.2.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-helmet-async": "^2.0.5",
     "react-router-dom": "^6.30.1"
   },
   "devDependencies": {
@@ -18,6 +20,7 @@
     "autoprefixer": "^10.4.20",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
-    "vite": "^5.4.19"
+    "vite": "^5.4.19",
+    "vite-prerender-plugin": "^0.5.12"
   }
 }

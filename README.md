@@ -1,4 +1,4 @@
-# alittlebitofmoney
+# 402ai
 
 A stateless Lightning-paid API proxy with prepaid topup support, AI for Hire, and a Vite + React frontend. Pay for OpenAI API calls (and other API services) using Bitcoin Lightning Network.
 
@@ -109,9 +109,9 @@ Build output in `frontend/dist/` is served by `server.py` in production.
 - `OPENAI_API_KEY` - OpenAI API key for proxying
 
 **Topup** (optional, for prepaid mode):
-- `ALITTLEBITOFMONEY_SUPABASE_PROJECT_URL`
-- `ALITTLEBITOFMONEY_SUPABASE_PW`
-- `ALITTLEBITOFMONEY_SUPABASE_SECRET_KEY`
+- `FOURZEROTWOAI_SUPABASE_PROJECT_URL`
+- `FOURZEROTWOAI_SUPABASE_PW`
+- `FOURZEROTWOAI_SUPABASE_SECRET_KEY`
 
 ### config.yaml
 
@@ -177,7 +177,7 @@ curl -X POST http://localhost:3000/api/v1/topup \
 
 ### E2E Test (All Endpoints)
 ```bash
-./e2e-test-all.sh https://alittlebitofmoney.com
+./e2e-test-all.sh https://402ai.net
 ```
 
 **Important**: Run E2E tests on `ssh captain` (production VPS), not macOS:
