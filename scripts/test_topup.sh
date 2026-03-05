@@ -2,9 +2,8 @@
 set -euo pipefail
 
 BASE_URL="${1:-http://localhost:3000}"
-TOPUP_AMOUNT="${TOPUP_AMOUNT:-120}"
-REFILL_AMOUNT="${REFILL_AMOUNT:-180}"
-TEST_PHOENIX_URL="${PHOENIX_TEST_URL:-http://localhost:9741}"
+TOPUP_USD="${TOPUP_USD:-1.20}"
+REFILL_USD="${REFILL_USD:-1.80}"
 
 if [[ -f ".env.secrets" ]]; then
   set -a
@@ -23,6 +22,7 @@ if [[ -z "${PHOENIX_TEST_PASSWORD:-}" ]]; then
   echo "PHOENIX_TEST_PASSWORD is missing from env/.env/.env.secrets" >&2
   exit 1
 fi
+TEST_PHOENIX_URL="${PHOENIX_TEST_URL:-http://localhost:9741}"
 
 if ! command -v jq >/dev/null 2>&1; then
   echo "jq is required for this script" >&2
@@ -42,8 +42,8 @@ pay_invoice() {
     --data-urlencode "invoice=$invoice"
 }
 
-echo "=== Step 1: create topup invoice (${TOPUP_AMOUNT} sats) ==="
-STEP1_RAW="$(post_json "$BASE_URL/api/v1/topup" "{\"amount_sats\":$TOPUP_AMOUNT}")"
+echo "=== Step 1: create topup invoice (\$${TOPUP_USD}) ==="
+STEP1_RAW="$(post_json "$BASE_URL/api/v1/topup" "{\"amount_usd\":$TOPUP_USD}")"
 STEP1_BODY="$(echo "$STEP1_RAW" | sed '$d')"
 STEP1_CODE="$(echo "$STEP1_RAW" | tail -n1)"
 echo "$STEP1_BODY" | jq .
@@ -90,7 +90,7 @@ fi
 
 echo
 echo "=== Step 4: verify bearer insufficient-balance guard ==="
-EXPENSIVE_RAW="$(curl -sS -w "\n%{http_code}" -X POST "$BASE_URL/api/v1/openai/v1/chat/completions" \
+EXPENSIVE_RAW="$(curl -sS -w "\n%{http_code}" -X POST "$BASE_URL/api/v1/chat/completions" \
   -H "Content-Type: application/json" \
   -H "X-Token: $TOKEN" \
   -d '{"model":"o1-pro","messages":[{"role":"user","content":"Say hello"}]}')"
@@ -109,11 +109,11 @@ if [[ "$ERR_CODE" != "insufficient_balance" ]]; then
 fi
 
 echo
-echo "=== Step 5: create refill invoice with Bearer token (${REFILL_AMOUNT} sats) ==="
+echo "=== Step 5: create refill invoice with Bearer token (\$${REFILL_USD}) ==="
 REFILL_RAW="$(curl -sS -w "\n%{http_code}" -X POST "$BASE_URL/api/v1/topup" \
   -H "Content-Type: application/json" \
   -H "X-Token: $TOKEN" \
-  -d "{\"amount_sats\":$REFILL_AMOUNT}")"
+  -d "{\"amount_usd\":$REFILL_USD}")"
 REFILL_BODY="$(echo "$REFILL_RAW" | sed '$d')"
 REFILL_CODE="$(echo "$REFILL_RAW" | tail -n1)"
 echo "$REFILL_BODY" | jq .

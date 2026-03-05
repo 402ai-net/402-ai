@@ -1,0 +1,20 @@
+[Unit]
+Description=402ai health monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/abm/402ai
+EnvironmentFile=-/home/abm/402ai/.env
+EnvironmentFile=-/home/abm/402ai/.env.secrets
+ExecStart=/home/abm/402ai/venv/bin/python /home/abm/402ai/scripts/health_monitor.py
+Restart=always
+RestartSec=5
+User=abm
+Group=abm
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

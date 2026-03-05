@@ -2,12 +2,70 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 
 const TOKEN_KEY = 'abl_token';
+const COINS_CACHE_KEY = 'topup_supported_coins_v1';
+const COINS_CACHE_TTL_MS = 30 * 60 * 1000;
+const PRESET_COINS = [
+  { coin: 'BTC', network: 'bitcoin', name: 'Bitcoin (on-chain)' },
+  { coin: 'ETH', network: 'ethereum', name: 'Ethereum' },
+  { coin: 'USDC', network: 'ethereum', name: 'USDC (Ethereum)' },
+  { coin: 'USDC', network: 'solana', name: 'USDC (Solana)' },
+  { coin: 'USDT', network: 'tron', name: 'USDT (Tron)' },
+  { coin: 'USDT', network: 'ethereum', name: 'USDT (Ethereum)' },
+  { coin: 'SOL', network: 'solana', name: 'Solana' },
+  { coin: 'XMR', network: 'monero', name: 'Monero' },
+  { coin: 'DOGE', network: 'dogecoin', name: 'Dogecoin' },
+  { coin: 'LTC', network: 'litecoin', name: 'Litecoin' },
+  { coin: 'AVAX', network: 'avax', name: 'Avalanche' },
+];
+
+function readCachedCoins() {
+  try {
+    const raw = localStorage.getItem(COINS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed?.coins)) return null;
+    const updatedAt = Number(parsed.updatedAt || 0);
+    if (updatedAt > 0 && Date.now() - updatedAt <= COINS_CACHE_TTL_MS) {
+      return parsed.coins;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function mergeCoins(staticCoins, liveCoins) {
+  const byKey = new Map();
+  (liveCoins || []).forEach((coin) => {
+    byKey.set(`${coin.coin}-${coin.network}`.toUpperCase(), coin);
+  });
+  return staticCoins.map((coin) => {
+    const live = byKey.get(`${coin.coin}-${coin.network}`.toUpperCase());
+    return live ? { ...coin, ...live } : coin;
+  });
+}
 
 function copyToClipboard(text, setCopied) {
   navigator.clipboard.writeText(text).then(() => {
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   });
+}
+
+function formatUsd(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) {
+    return '$0.00';
+  }
+  return `$${num.toFixed(2)}`;
+}
+
+function formatUsdMicros(micros) {
+  const num = Number(micros);
+  if (!Number.isFinite(num)) {
+    return '$0.00';
+  }
+  return `$${(num / 1_000_000).toFixed(2)}`;
 }
 
 /* ── Step 1: Amount form ──────────────────────────────── */
@@ -20,7 +78,7 @@ function AmountForm({ onInvoice, onSwap }) {
   const [balance, setBalance] = useState(null);
   const [balanceLoading, setBalanceLoading] = useState(false);
   const [payMethod, setPayMethod] = useState('lightning');
-  const [coins, setCoins] = useState([]);
+  const [coins, setCoins] = useState(() => readCachedCoins() || PRESET_COINS);
   const [refundAddress, setRefundAddress] = useState('');
 
   useEffect(() => {
@@ -28,12 +86,29 @@ function AmountForm({ onInvoice, onSwap }) {
     if (saved) setToken(saved);
   }, []);
 
-  // Fetch supported coins on mount
+  // Render preset list immediately, then optionally refresh metadata in background.
   useEffect(() => {
-    fetch('/api/v1/topup/coins')
+    if (readCachedCoins()) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    fetch('/api/v1/topup/coins', { signal: controller.signal })
       .then(r => r.ok ? r.json() : null)
-      .then(data => { if (data?.coins) setCoins(data.coins); })
+      .then((data) => {
+        if (!Array.isArray(data?.coins)) return;
+        const merged = mergeCoins(PRESET_COINS, data.coins);
+        setCoins(merged);
+        try {
+          localStorage.setItem(
+            COINS_CACHE_KEY,
+            JSON.stringify({ updatedAt: Date.now(), coins: merged }),
+          );
+        } catch {
+          // ignore storage errors
+        }
+      })
       .catch(() => {});
+    return () => controller.abort();
   }, []);
 
   async function checkBalance() {
@@ -58,12 +133,12 @@ function AmountForm({ onInvoice, onSwap }) {
     }
   }
 
-  async function handleSubmit(e) {
+async function handleSubmit(e) {
     e.preventDefault();
     setError('');
-    const sats = parseInt(amount, 10);
-    if (!sats || sats < 1) {
-      setError('Enter a valid amount (minimum 1 sat)');
+    const usd = Number.parseFloat(amount);
+    if (!Number.isFinite(usd) || usd <= 0) {
+      setError('Enter a valid USD amount (greater than $0.00)');
       return;
     }
 
@@ -76,7 +151,7 @@ function AmountForm({ onInvoice, onSwap }) {
         const res = await fetch('/api/v1/topup', {
           method: 'POST',
           headers,
-          body: JSON.stringify({ amount_sats: sats }),
+          body: JSON.stringify({ amount_usd: usd }),
         });
         const data = await res.json();
         if (!res.ok && res.status !== 402) {
@@ -94,7 +169,7 @@ function AmountForm({ onInvoice, onSwap }) {
           return;
         }
         const body = {
-          amount_sats: sats,
+          amount_usd: usd,
           deposit_coin: selected.coin,
           deposit_network: selected.network,
         };
@@ -151,14 +226,15 @@ function AmountForm({ onInvoice, onSwap }) {
       </div>
 
       <label className="topup-label" htmlFor="amount">
-        Amount (sats)
+        Amount (USD)
       </label>
       <input
         id="amount"
         className="topup-input"
         type="number"
-        min="1"
-        placeholder="e.g. 100"
+        min="0.01"
+        step="0.01"
+        placeholder="e.g. 1.00"
         value={amount}
         onChange={(e) => setAmount(e.target.value)}
         autoFocus
@@ -221,7 +297,7 @@ function AmountForm({ onInvoice, onSwap }) {
 /* ── Step 2: Invoice + QR (Lightning) ─────────────────── */
 
 function InvoiceView({ invoice, onClaim, onBack }) {
-  const { invoice: bolt11, payment_hash, amount_sats, expires_in } = invoice;
+  const { invoice: bolt11, payment_hash, amount_sats, amount_usd, expires_in } = invoice;
   const [copied, setCopied] = useState(false);
   const [remaining, setRemaining] = useState(expires_in || 600);
   const deadline = useRef(Date.now() + (expires_in || 600) * 1000);
@@ -271,7 +347,8 @@ function InvoiceView({ invoice, onClaim, onBack }) {
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', margin: '1rem 0', flexWrap: 'wrap' }}>
-        <span className="pill pill-bitcoin">{amount_sats} sats</span>
+        <span className="pill pill-bitcoin">{formatUsd(amount_usd)}</span>
+        <span className="pill">{amount_sats} sats</span>
         <span className={`pill ${remaining === 0 ? 'pill-cancelled' : ''}`}>
           {remaining === 0 ? 'Expired' : `${mins}:${String(secs).padStart(2, '0')}`}
         </span>
@@ -312,7 +389,16 @@ function swapStepIndex(status) {
 }
 
 function SwapDepositView({ swap, onClaim, onBack }) {
-  const { shift_id, deposit_address, deposit_amount, deposit_coin, deposit_network, expires_at, amount_sats } = swap;
+  const {
+    shift_id,
+    deposit_address,
+    deposit_amount,
+    deposit_coin,
+    deposit_network,
+    expires_at,
+    amount_sats,
+    amount_usd,
+  } = swap;
   const [copied, setCopied] = useState(false);
   const [copiedAddr, setCopiedAddr] = useState(false);
   const [status, setStatus] = useState('waiting');
@@ -388,7 +474,8 @@ function SwapDepositView({ swap, onClaim, onBack }) {
           {deposit_amount} {deposit_coin}
         </p>
         <p className="swap-deposit-sublabel">
-          to receive <span style={{ color: 'var(--accent)' }}>{amount_sats} sats</span>
+          to receive <span style={{ color: 'var(--accent)' }}>{formatUsd(amount_usd)}</span>
+          {' '}({amount_sats} sats)
         </p>
       </div>
 
@@ -456,9 +543,11 @@ function TokenResult({ result, onAgain }) {
     <div className="topup-result">
       <div className="feature-card" style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
         <p style={{ color: 'var(--accent)', fontSize: '2rem', fontWeight: 700, margin: '0 0 0.25rem' }}>
-          {result.balance_sats} sats
+          {formatUsdMicros(result.balance_usd_micros)}
         </p>
-        <p style={{ color: 'var(--muted)', margin: 0, fontSize: '0.9rem' }}>Current balance</p>
+        <p style={{ color: 'var(--muted)', margin: 0, fontSize: '0.9rem' }}>
+          Current balance ({result.balance_sats} sats)
+        </p>
       </div>
 
       <div className="code-card">

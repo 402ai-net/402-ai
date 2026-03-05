@@ -5,6 +5,54 @@ import ModelTable from '../components/ModelTable';
 import { useCatalog } from '../hooks/useCatalog';
 import { generateSnippets } from '../utils/snippets';
 
+const SDK_QUICK_TABS = [
+  {
+    label: 'python',
+    language: 'python',
+    code: `from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://402ai.net/api/v1",
+    api_key="abl_your_token_here",
+)
+
+resp = client.chat.completions.create(
+    model="gpt-4o-mini",
+    messages=[{"role": "user", "content": "hello"}],
+)
+print(resp.choices[0].message.content)`,
+  },
+  {
+    label: 'javascript',
+    language: 'javascript',
+    code: `import OpenAI from "openai";
+
+const client = new OpenAI({
+  baseURL: "https://402ai.net/api/v1",
+  apiKey: "abl_your_token_here",
+});
+
+const resp = await client.chat.completions.create({
+  model: "gpt-4o-mini",
+  messages: [{ role: "user", content: "hello" }],
+});
+console.log(resp.choices[0].message.content);`,
+  },
+  {
+    label: 'curl',
+    language: 'bash',
+    code: `API="https://402ai.net"
+TOKEN="abl_your_token_here"
+
+curl -sS "$API/api/v1/models" | jq '.data[:5]'
+
+curl -sS -X POST "$API/api/v1/chat/completions" \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer $TOKEN" \\
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}]}' | jq .`,
+  },
+];
+
 function formatUpdated(updatedAt) {
   if (!updatedAt) {
     return 'updated time unavailable';
@@ -36,15 +84,15 @@ function formatUpdated(updatedAt) {
 function endpointPath(apiName, endpointPathValue) {
   const path = endpointPathValue || '';
   if (path.startsWith('/')) {
-    return `/${apiName}${path}`;
+    return `/api/v1${path}`;
   }
-  return `/${apiName}/${path}`;
+  return `/api/v1/${path}`;
 }
 
 function flatPriceText(endpoint, satsToDisplay) {
   const sats = Number(endpoint?.price_sats || 0);
   const usd = satsToDisplay ? satsToDisplay(sats) : null;
-  return usd ? `${sats} sats ${usd}` : `${sats} sats`;
+  return usd ? `${usd} (${sats} sats)` : `${sats} sats`;
 }
 
 export default function Catalog() {
@@ -54,21 +102,29 @@ export default function Catalog() {
     <div className="flex flex-col gap-5">
       <Helmet>
         <title>API Catalog | AI for Hire</title>
-        <meta name="description" content="Live API pricing in sats. Access OpenAI, Anthropic, and OpenRouter models — pay per request with Bitcoin Lightning." />
+        <meta name="description" content="Live API pricing with USD-native settlement and sats references. Access OpenAI-compatible multimodal models via 402ai." />
         <link rel="canonical" href="https://402ai.net/catalog" />
         <meta property="og:title" content="API Catalog | AI for Hire" />
-        <meta property="og:description" content="Live API pricing in sats. Pay-per-request AI models over Lightning." />
+        <meta property="og:description" content="Live API pricing with USD-native settlement and sats references." />
         <meta property="og:url" content="https://402ai.net/catalog" />
         <meta property="og:image" content="https://402ai.net/og-image.png" />
         <meta name="twitter:card" content="summary_large_image" />
         <meta name="twitter:title" content="API Catalog | AI for Hire" />
-        <meta name="twitter:description" content="Live API pricing in sats. Pay-per-request AI models over Lightning." />
+        <meta name="twitter:description" content="Live API pricing with USD-native settlement and sats references." />
         <meta name="twitter:image" content="https://402ai.net/og-image.png" />
       </Helmet>
       <div className="page-header">
         <h1>API Catalog</h1>
-        <p>Live pricing in sats. USD estimates at current BTC rate.</p>
+        <p>Standard single endpoint surface: <span className="inline-code">https://402ai.net/api/v1</span>.</p>
       </div>
+
+      <section className="section">
+        <h2 className="section-title">SDK Quick Use</h2>
+        <p className="section-intro">
+          Use one base URL and choose provider/model by the <span className="inline-code">model</span> field.
+        </p>
+        <CodeTabs tabs={SDK_QUICK_TABS} />
+      </section>
 
       <section className="section">
         <div className="flex flex-wrap items-baseline gap-3 mb-3">
@@ -81,9 +137,12 @@ export default function Catalog() {
               <span className="text-sm" style={{ color: 'var(--muted)' }}>{formatUpdated(catalog?.btc_usd_updated_at)}</span>
             </>
           ) : (
-            <span className="text-sm" style={{ color: 'var(--muted)' }}>BTC/USD unavailable. Sats are source of truth.</span>
+            <span className="text-sm" style={{ color: 'var(--muted)' }}>BTC/USD unavailable. Showing sats only.</span>
           )}
         </div>
+        <p className="section-intro">
+          All calls go to <span className="inline-code">/api/v1</span>. Provider cards below show internal routing candidates and pricing sources.
+        </p>
 
         {loading ? <div className="status-note">Loading...</div> : null}
         {error ? <div className="status-note">Failed to load catalog.</div> : null}
@@ -100,6 +159,7 @@ export default function Catalog() {
                     const snippets = endpoint.example
                       ? generateSnippets(apiName, endpoint.path, endpoint.example)
                       : null;
+                    const hasModels = endpoint.models && Object.keys(endpoint.models).length > 0;
 
                     return (
                       <section key={`${endpoint.path}-${index}`} className="endpoint-card">
@@ -110,7 +170,7 @@ export default function Catalog() {
 
                         {endpoint.description ? <p className="text-sm mb-2" style={{ color: 'var(--muted)' }}>{endpoint.description}</p> : null}
 
-                        {endpoint.price_type === 'per_model' ? (
+                        {hasModels ? (
                           <Collapsible title="Model Pricing" defaultOpen={false}>
                             <ModelTable endpoint={endpoint} satsToDisplay={satsToDisplay} />
                           </Collapsible>

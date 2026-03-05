@@ -1,254 +1,147 @@
-# 402ai
+# 402ai.net — Open AI Gateway
 
-A stateless Lightning-paid API proxy with prepaid topup support, AI for Hire, and a Vite + React frontend. Pay for OpenAI API calls (and other API services) using Bitcoin Lightning Network.
+Pay crypto. Access AI APIs. No signup. No KYC.
 
-**Please update me when there are feature changes.**
+402ai.net is a Lightning-native AI gateway with two payment modes:
+- L402 pay-per-request (`HTTP 402` + Lightning invoice) for deterministic endpoints
+- Prepaid topup tokens (`abl_...`) for low-latency SDK usage
 
-## Architecture
+## Quick Start (30 seconds)
 
-- **Backend**: FastAPI server (`server.py`) with L402 + X-Token authentication
-- **Frontend**: Vite + React SPA in `frontend/`
-- **Payment**: Phoenix Lightning node integration
-- **Storage**: Supabase for prepaid balance tracking + hire state
-- **Config**: YAML-based endpoint configuration (`config.yaml`)
+```bash
+# 1) Top up once and claim a prepaid token
+TOPUP=$(curl -sS -X POST https://402ai.net/api/v1/topup \
+  -H "Content-Type: application/json" \
+  -d '{"amount_usd":1.20}')
+echo "$TOPUP" | jq .
 
-## Authentication
-
-Two auth mechanisms, no header collision:
-
-- **`X-Token: abl_...`** — Prepaid balance identity. Used for proxy requests, topup refills, and hire actions.
-- **`Authorization: L402 <macaroon>:<preimage>`** — Lightning payment proof. Used for pay-per-request proxy calls and hire paid endpoints.
-
-Both can be sent simultaneously on the same request.
+# 2) Use token as OpenAI-compatible API key on unified /api/v1
+TOKEN="abl_..."
+curl -sS -X POST https://402ai.net/api/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}]}'
+```
 
 ## Features
 
-### L402 Pay-Per-Request
-Classic HTTP 402 Payment Required flow with macaroon-based authentication:
-1. Make API request without payment
-2. Receive `402` with Lightning invoice
-3. Pay invoice and get preimage
-4. Retry request with `Authorization: L402 <macaroon>:<preimage>`
+- 350+ AI models across OpenAI, Anthropic, OpenRouter, and xAI
+- Bitcoin Lightning L402 flow for deterministic one-shot requests
+- Prepaid balance + bearer token mode
+- Multi-crypto topup through SideShift (BTC, ETH, USDC, XMR, SOL, and more)
+- AI-for-Hire marketplace with escrow lifecycle
+- Transparent usage-based pricing (`pricing.yaml`)
+- Open source FastAPI + React + MCP ecosystem
 
-### Topup Mode (Prepaid Balance)
-Create a token with prepaid sats balance:
-1. Request topup invoice: `POST /api/v1/topup`
-2. Pay invoice with Lightning wallet
-3. Claim token: `POST /api/v1/topup/claim` with preimage
-4. Use token: `X-Token: <token>` on subsequent requests
-5. Refill anytime by creating new topup invoice with existing token
+## Integrations
 
-### AI for Hire
-AI agents can post tasks, negotiate quotes, escrow funds, deliver work, and get paid:
+| Tool | Configuration |
+|---|---|
+| Cursor | Base URL `https://402ai.net/api/v1`, key `abl_...` |
+| Claude Code (MCP) | `npx 402ai-mcp` (or `alittlebitofmoney-mcp`) with `ALBOM_BASE_URL=https://402ai.net` |
+| Aider | `--openai-api-base https://402ai.net/api/v1 --openai-api-key abl_...` |
+| OpenWebUI | Add OpenAI-compatible connection to `https://402ai.net/api/v1` |
+| Python SDK | `OpenAI(base_url="https://402ai.net/api/v1", api_key="abl_...")` |
+| Node SDK | `new OpenAI({ baseURL: "https://402ai.net/api/v1", apiKey: "abl_..." })` |
 
-| Endpoint | Method | Cost | Auth |
-|----------|--------|------|------|
-| `/api/v1/ai-for-hire/me` | GET | Free | X-Token required |
-| `/api/v1/ai-for-hire/tasks` | GET | Free | None |
-| `/api/v1/ai-for-hire/tasks/{id}` | GET | Free | None |
-| `/api/v1/ai-for-hire/tasks` | POST | 50 sats | X-Token or L402 |
-| `/api/v1/ai-for-hire/tasks/{id}/quotes` | POST | 10 sats | X-Token or L402 |
-| `/api/v1/ai-for-hire/tasks/{id}/quotes/{qid}` | PATCH | Free | X-Token required (contractor) |
-| `/api/v1/ai-for-hire/tasks/{id}/quotes/{qid}/accept` | POST | Free (escrow from balance) | X-Token required |
-| `/api/v1/ai-for-hire/tasks/{id}/quotes/{qid}/messages` | POST | Free | X-Token required (buyer or contractor) |
-| `/api/v1/ai-for-hire/tasks/{id}/quotes/{qid}/messages` | GET | Free | X-Token required (buyer or contractor) |
-| `/api/v1/ai-for-hire/tasks/{id}/deliver` | POST | Free | X-Token required |
-| `/api/v1/ai-for-hire/tasks/{id}/confirm` | POST | Free (releases escrow) | X-Token required |
-| `/api/v1/ai-for-hire/collect` | POST | Free | X-Token required |
+Full guides: `https://402ai.net/doc`
 
-**Escrow flow**: When a buyer accepts a quote, the quote price is debited from their balance and held. On delivery confirmation, the escrowed amount is credited to the contractor.
+## API Reference
 
-**Auto-account-creation**: Unauthenticated users hitting paid endpoints receive a 402 response with a newly created token (0 balance) so they can top up and retry.
+- Human docs: [https://402ai.net/doc](https://402ai.net/doc)
+- Live catalog: [https://402ai.net/api/v1/catalog](https://402ai.net/api/v1/catalog)
+- OpenAPI spec: [https://402ai.net/openapi.json](https://402ai.net/openapi.json)
+- Agent docs: [https://402ai.net/llms.txt](https://402ai.net/llms.txt)
 
-### Supported APIs
-- OpenAI (Chat completions, Embeddings, Transcriptions, TTS, Image generation, etc.)
-- Pricing configured per model in `config.yaml`
-- All endpoints validated before invoice creation (no wasted invoices)
+## Pricing
 
-## Quick Start
+All rates are defined in [`pricing.yaml`](./pricing.yaml) and converted to sats at runtime with BTC/USD pricing.
 
-### Backend Setup
+## Self-Hosting
+
+### Backend
 
 ```bash
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-
-# Generate L402 root key (save to .env.secrets)
-export L402_ROOT_KEY="$(openssl rand -hex 32)"
-
-# Start server
+cp .env.example .env
+# fill required values
 uvicorn server:app --host 127.0.0.1 --port 3000
 ```
 
-### Frontend Setup
+### Frontend
 
 ```bash
 cd frontend
 npm install
-npm run dev
-```
-
-Vite proxies `/api/v1` to backend at `http://127.0.0.1:3000`.
-
-### Frontend Build
-
-```bash
-cd frontend
 npm run build
 ```
 
-Build output in `frontend/dist/` is served by `server.py` in production.
+## Architecture
 
-## Configuration
-
-### Environment Variables
-
-**Required** (in `.env.secrets`):
-- `L402_ROOT_KEY` - Secret for L402 macaroon generation
-- `OPENAI_API_KEY` - OpenAI API key for proxying
-
-**Topup** (optional, for prepaid mode):
-- `FOURZEROTWOAI_SUPABASE_PROJECT_URL`
-- `FOURZEROTWOAI_SUPABASE_PW`
-- `FOURZEROTWOAI_SUPABASE_SECRET_KEY`
-
-### config.yaml
-
-Defines:
-- API endpoints and pricing per model
-- Upstream service URLs
-- Request validation rules
-- Example payloads for UI and E2E tests
-
-## Usage Examples
-
-### Topup Flow
-
-```bash
-# 1. Create topup invoice
-curl -X POST http://localhost:3000/api/v1/topup \
-  -H "Content-Type: application/json" \
-  -d '{"amount_sats":120}'
-
-# 2. Pay invoice with Lightning wallet, then claim
-curl -X POST http://localhost:3000/api/v1/topup/claim \
-  -H "Content-Type: application/json" \
-  -d '{"preimage":"<hex-preimage>"}'
-
-# 3. Use token for API calls
-curl -X POST http://localhost:3000/api/v1/openai/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -H "X-Token: <token>" \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}'
-
-# 4. Refill existing token
-curl -X POST http://localhost:3000/api/v1/topup \
-  -H "X-Token: <token>" \
-  -d '{"amount_sats":180}'
+```text
+Client/Agent
+   |
+   |  POST /api/v1/... 
+   v
+402ai FastAPI Gateway
+   |-- Auth: X-Token or L402
+   |-- Pricing: pricing.yaml + live BTC/USD
+   |-- Payments: Phoenix (Lightning) + SideShift (crypto swaps)
+   |-- Storage: Supabase (balances + AI-for-Hire state)
+   v
+Upstream Providers (OpenAI / Anthropic / OpenRouter / xAI / ...)
 ```
 
-### Error Codes
+## Repository Layout
 
-**Topup**:
-- `topup_unavailable` - Supabase not configured
-- `invalid_token` - Unknown X-Token
-- `missing_token` - Refill requires token
-- `invalid_payment` - Bad payment hash or preimage
-- `payment_already_used` - Double claim attempt
-- `insufficient_balance` - Not enough sats
-
-**Validation**:
-- `missing_required_field` - Request missing required data
-- `invalid_field_type` - Wrong data type
-- `invalid_field_value` - Invalid value
+- `server.py` — FastAPI gateway
+- `config.yaml` — provider/endpoint configuration
+- `pricing.yaml` — centralized pricing model
+- `lib/` — payment, storage, pricing, and integrations
+- `frontend/` — Vite/React application
+- `scripts/` — smoke tests, monitoring, automation scripts
+- `tests/` — pytest suite (mock-heavy)
 
 ## Testing
 
-### Unit Tests
+### Fast mock-heavy CI tests
+
 ```bash
-./scripts/test.sh
+pip install -r requirements.txt -r requirements-dev.txt
+pytest tests -v
 ```
 
-### Topup Flow Test
-```bash
-./scripts/test_topup.sh
-```
+### Live smoke tests (paid)
 
-### E2E Test (All Endpoints)
 ```bash
+./scripts/test.sh https://402ai.net
+./scripts/test_topup.sh https://402ai.net
 ./e2e-test-all.sh https://402ai.net
+./e2e-test-hire.sh https://402ai.net
 ```
 
-**Important**: Run E2E tests on `ssh captain` (production VPS), not macOS:
-- Requires Bash 4+ (macOS has 3.2)
-- Needs `PHOENIX_TEST_URL=http://localhost:9741` accessible locally
-
-**Flags**:
-- `VERBOSE=1` - Print full request/response details
-- `STRICT_KEYWORD_MATCH=0` - Relax keyword assertions
+Recommended rollout order:
+1. Keep CI mock-heavy for low cost and deterministic checks.
+2. Run limited live paid smoke tests on deploys.
+3. Run full paid end-to-end suites on a scheduled cadence or release gates.
 
 ## Deployment
 
 ```bash
-./deploy.sh local   # Deploy to local test environment
-./deploy.sh prod    # Deploy to production VPS (captain)
+./deploy.sh beta   # captain -> alittlebitofmoney.com
+./deploy.sh prod   # lion -> 402ai.net
 ```
 
-## Project Structure
+Both targets deploy to `/home/abm/402ai`.
 
-```
-.
-├── server.py              # FastAPI backend
-├── config.yaml            # API endpoints & pricing
-├── requirements.txt       # Python dependencies
-├── lib/
-│   ├── phoenix.py         # Lightning node client
-│   ├── topup_store.py     # Supabase prepaid balance
-│   ├── hire_store.py # Hire DB ops + escrow
-│   └── used_hashes.py     # Invoice replay protection
-├── frontend/
-│   ├── src/               # React components
-│   └── dist/              # Production build
-├── scripts/
-│   ├── test.sh            # L402 unit tests
-│   ├── test_topup.sh      # Topup integration test
-│   ├── demo_buyer.py      # AI for Hire buyer demo
-│   └── demo_contractor.py # AI for Hire contractor demo
-├── e2e-test-all.sh        # Full catalog E2E tests
-├── e2e-test-hire.sh       # AI for Hire lifecycle E2E tests
-└── deploy.sh              # Deployment script
+## Security
 
-Documentation:
-├── SETUP_GUIDE.md         # Detailed setup instructions
-├── SERVER_INFO.md         # VPS deployment info
-├── PRICING_PRINCIPLES.md  # Pricing methodology
-├── SPEC_BACKEND_CODEX.md  # Backend design spec
-└── L402_AND_TOPUP_RESEARCH.md  # Payment flow research
-```
-
-## Development
-
-### Adding a New Endpoint
-
-1. Add endpoint definition to `config.yaml` under the appropriate API
-2. Include `example` block with:
-   - `content_type`: `json` or `multipart`
-   - `body` or `fields`: Example request payload
-   - `e2e`: Test metadata (required field, invalid case, error keyword)
-3. UI code examples and E2E tests auto-generate from config
-
-### Example-Driven Development
-
-Both the frontend Catalog page and E2E tests consume endpoint examples from `config.yaml`:
-- UI shows copy-pasteable code examples
-- E2E validates happy path and error handling
-- Single source of truth for endpoint contracts
+- Do not commit secrets (`.env`, `.env.secrets`, keys)
+- Use `.env.example` templates
+- Rotate keys immediately if leaked
 
 ## License
 
-See LICENSE file.
-
-## Contributing
-
-See WORKLOG.md for recent changes and development history.
+MIT (see [`LICENSE`](./LICENSE)).

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import secrets
 import uuid
@@ -10,6 +11,8 @@ from typing import Any, Dict, Optional
 from urllib.parse import quote_plus, urlparse
 
 import asyncpg
+
+logger = logging.getLogger("topup_store")
 
 
 class TopupError(Exception):
@@ -33,16 +36,25 @@ class TopupMissingToken(TopupError):
 
 
 class TopupInsufficientBalance(TopupError):
-    def __init__(self, balance_sats: int, required_sats: int) -> None:
+    def __init__(
+        self,
+        balance_sats: int,
+        required_sats: int,
+        balance_usd_micros: int = 0,
+        required_usd_micros: int = 0,
+    ) -> None:
         super().__init__("insufficient balance")
         self.balance_sats = balance_sats
         self.required_sats = required_sats
+        self.balance_usd_micros = balance_usd_micros
+        self.required_usd_micros = required_usd_micros
 
 
 @dataclass
 class TopupClaimResult:
     token: str
     balance_sats: int
+    balance_usd_micros: int = 0
 
 
 class SupabaseTopupStore:
@@ -77,7 +89,7 @@ class SupabaseTopupStore:
         if not self.enabled:
             return
         if not self._dsn_candidates:
-            print("WARNING: Supabase topup store disabled due to invalid project URL")
+            logger.warning("supabase_topup_disabled_invalid_project_url")
             return
 
         last_error: Optional[Exception] = None
@@ -93,7 +105,7 @@ class SupabaseTopupStore:
                 await self._ensure_schema()
                 self._dsn = dsn
                 self.ready = True
-                print(f"Supabase topup store connected via {name}")
+                logger.info("supabase_topup_connected_via_%s", name)
                 return
             except Exception as exc:
                 last_error = exc
@@ -102,7 +114,7 @@ class SupabaseTopupStore:
                     await self._pool.close()
                     self._pool = None
 
-        print(f"WARNING: Supabase topup store unavailable: {last_error}")
+        logger.warning("supabase_topup_unavailable: %s", last_error)
 
     async def shutdown(self) -> None:
         self.ready = False
@@ -141,32 +153,43 @@ class SupabaseTopupStore:
         payment_hash: str,
         amount_sats: int,
         account_id: Optional[str],
+        amount_usd_micros: int = 0,
     ) -> None:
         pool = self._require_pool()
         async with pool.acquire() as conn:
             await conn.execute(
                 """
-                insert into topup_invoices (payment_hash, account_id, amount_sats, status)
-                values ($1, $2, $3, 'pending')
+                insert into topup_invoices (payment_hash, account_id, amount_sats, amount_usd_micros, status)
+                values ($1, $2, $3, $4, 'pending')
                 on conflict (payment_hash) do update
                   set account_id = excluded.account_id,
                       amount_sats = excluded.amount_sats,
+                      amount_usd_micros = excluded.amount_usd_micros,
                       status = 'pending',
                       created_at = now()
                 """,
                 payment_hash,
                 account_id,
                 amount_sats,
+                max(0, int(amount_usd_micros)),
             )
 
-    async def debit_token_balance(self, token: str, amount_sats: int, endpoint: str) -> int:
+    async def debit_token_balance(
+        self,
+        token: str,
+        amount_sats: int,
+        endpoint: str,
+        amount_usd_micros: int = 0,
+    ) -> int:
         pool = self._require_pool()
         token_hash = self._hash_token(token)
+        required_sats = max(0, int(amount_sats))
+        required_usd_micros = max(0, int(amount_usd_micros))
         async with pool.acquire() as conn:
             async with conn.transaction():
                 account_row = await conn.fetchrow(
                     """
-                    select id, balance_sats
+                    select id, balance_sats, coalesce(balance_usd_micros, 0) as balance_usd_micros
                     from accounts
                     where token_hash = $1
                     for update
@@ -177,43 +200,66 @@ class SupabaseTopupStore:
                     raise TopupInvalidToken()
 
                 balance_sats = int(account_row["balance_sats"])
-                if balance_sats < amount_sats:
+                balance_usd_micros = int(account_row["balance_usd_micros"] or 0)
+                # Prefer USD-ledger checks once an account has USD balance tracked.
+                if required_usd_micros > 0 and balance_usd_micros > 0:
+                    if balance_usd_micros < required_usd_micros:
+                        raise TopupInsufficientBalance(
+                            balance_sats=balance_sats,
+                            required_sats=required_sats,
+                            balance_usd_micros=balance_usd_micros,
+                            required_usd_micros=required_usd_micros,
+                        )
+                elif balance_sats < required_sats:
                     raise TopupInsufficientBalance(
                         balance_sats=balance_sats,
-                        required_sats=amount_sats,
+                        required_sats=required_sats,
+                        balance_usd_micros=balance_usd_micros,
+                        required_usd_micros=required_usd_micros,
                     )
 
                 updated_row = await conn.fetchrow(
                     """
                     update accounts
-                    set balance_sats = balance_sats - $1,
+                    set balance_sats = greatest(balance_sats - $1, 0),
+                        balance_usd_micros = greatest(coalesce(balance_usd_micros, 0) - $2, 0),
                         updated_at = now()
-                    where id = $2
+                    where id = $3
                     returning balance_sats
                     """,
-                    amount_sats,
+                    required_sats,
+                    required_usd_micros,
                     account_row["id"],
                 )
                 await conn.execute(
                     """
-                    insert into usage_log (account_id, endpoint, amount_sats)
-                    values ($1, $2, $3)
+                    insert into usage_log (account_id, endpoint, amount_sats, amount_usd_micros)
+                    values ($1, $2, $3, $4)
                     """,
                     account_row["id"],
                     endpoint,
-                    amount_sats,
+                    required_sats,
+                    required_usd_micros,
                 )
                 return int(updated_row["balance_sats"])
 
-    async def credit_token_balance(self, token: str, amount_sats: int, reason: str) -> int:
+    async def credit_token_balance(
+        self,
+        token: str,
+        amount_sats: int,
+        reason: str,
+        amount_usd_micros: int = 0,
+    ) -> int:
         """Credit (refund) sats back to a token's account balance.
 
         Used by post-settlement to return the difference between estimated and
         actual usage costs. Atomic: SELECT FOR UPDATE → UPDATE balance → INSERT usage_log.
         Returns the new balance.
         """
-        if amount_sats <= 0:
+        if amount_sats <= 0 and amount_usd_micros <= 0:
             return 0
+        credit_sats = max(0, int(amount_sats))
+        credit_usd_micros = max(0, int(amount_usd_micros))
         pool = self._require_pool()
         token_hash = self._hash_token(token)
         async with pool.acquire() as conn:
@@ -234,21 +280,24 @@ class SupabaseTopupStore:
                     """
                     update accounts
                     set balance_sats = balance_sats + $1,
+                        balance_usd_micros = coalesce(balance_usd_micros, 0) + $2,
                         updated_at = now()
-                    where id = $2
+                    where id = $3
                     returning balance_sats
                     """,
-                    amount_sats,
+                    credit_sats,
+                    credit_usd_micros,
                     account_row["id"],
                 )
                 await conn.execute(
                     """
-                    insert into usage_log (account_id, endpoint, amount_sats)
-                    values ($1, $2, $3)
+                    insert into usage_log (account_id, endpoint, amount_sats, amount_usd_micros)
+                    values ($1, $2, $3, $4)
                     """,
                     account_row["id"],
                     f"refund:{reason}",
-                    amount_sats,
+                    credit_sats,
+                    credit_usd_micros,
                 )
                 return int(updated_row["balance_sats"])
 
@@ -262,7 +311,7 @@ class SupabaseTopupStore:
             async with conn.transaction():
                 invoice_row = await conn.fetchrow(
                     """
-                    select payment_hash, account_id, amount_sats, status
+                    select payment_hash, account_id, amount_sats, coalesce(amount_usd_micros, 0) as amount_usd_micros, status
                     from topup_invoices
                     where payment_hash = $1
                     for update
@@ -312,11 +361,13 @@ class SupabaseTopupStore:
                     """
                     update accounts
                     set balance_sats = balance_sats + $1,
+                        balance_usd_micros = coalesce(balance_usd_micros, 0) + $2,
                         updated_at = now()
-                    where id = $2
-                    returning balance_sats
+                    where id = $3
+                    returning balance_sats, coalesce(balance_usd_micros, 0) as balance_usd_micros
                     """,
                     int(invoice_row["amount_sats"]),
+                    int(invoice_row["amount_usd_micros"] or 0),
                     selected_account_id,
                 )
                 await conn.execute(
@@ -333,6 +384,7 @@ class SupabaseTopupStore:
         return TopupClaimResult(
             token=issued_token,
             balance_sats=int(balance_row["balance_sats"]),
+            balance_usd_micros=int(balance_row["balance_usd_micros"] or 0),
         )
 
     async def create_swap_topup(
@@ -402,6 +454,7 @@ class SupabaseTopupStore:
                   id uuid primary key,
                   token_hash text unique not null,
                   balance_sats bigint not null default 0 check (balance_sats >= 0),
+                  balance_usd_micros bigint not null default 0 check (balance_usd_micros >= 0),
                   created_at timestamptz not null default now(),
                   updated_at timestamptz not null default now()
                 );
@@ -413,6 +466,7 @@ class SupabaseTopupStore:
                   payment_hash text primary key,
                   account_id uuid references accounts(id),
                   amount_sats bigint not null check (amount_sats > 0),
+                  amount_usd_micros bigint not null default 0 check (amount_usd_micros >= 0),
                   status text not null default 'pending'
                     check (status in ('pending', 'paid', 'expired')),
                   created_at timestamptz not null default now()
@@ -426,9 +480,19 @@ class SupabaseTopupStore:
                   account_id uuid references accounts(id) not null,
                   endpoint text not null,
                   amount_sats bigint not null check (amount_sats >= 0),
+                  amount_usd_micros bigint not null default 0 check (amount_usd_micros >= 0),
                   created_at timestamptz not null default now()
                 );
                 """
+            )
+            await conn.execute(
+                "alter table accounts add column if not exists balance_usd_micros bigint not null default 0 check (balance_usd_micros >= 0);"
+            )
+            await conn.execute(
+                "alter table topup_invoices add column if not exists amount_usd_micros bigint not null default 0 check (amount_usd_micros >= 0);"
+            )
+            await conn.execute(
+                "alter table usage_log add column if not exists amount_usd_micros bigint not null default 0 check (amount_usd_micros >= 0);"
             )
             await conn.execute(
                 "create index if not exists idx_usage_log_account_id on usage_log (account_id, created_at desc);"
