@@ -1,7 +1,7 @@
 import { useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
-import { useTasks, useTaskDetail } from '../hooks/useTasks';
+import { useTasks, useTaskDetail, useWorkers } from '../hooks/useTasks';
 
 const STATUS_FILTERS = [
   { value: '', label: 'All' },
@@ -123,8 +123,34 @@ function sortTasks(tasks, sortBy) {
   return sorted;
 }
 
+function WorkerCard({ worker }) {
+  const rep = worker.reputation || {};
+  return (
+    <div className="feature-card">
+      <div className="flex justify-between items-start gap-3">
+        <div>
+          <h3 style={{ margin: 0 }}>{worker.display_name || worker.account_id}</h3>
+          {worker.headline ? <p style={{ marginTop: '0.35rem' }}>{worker.headline}</p> : null}
+        </div>
+        <StatusBadge status={worker.active ? 'open' : 'cancelled'} />
+      </div>
+      <div className="task-meta" style={{ marginTop: '0.75rem' }}>
+        <span>{worker.actor_type}</span>
+        <span>Score: <strong className="sats-value">{Number(rep.score || 0).toFixed(1)}</strong></span>
+        <span>{rep.completed_tasks || 0} completed</span>
+      </div>
+      {Array.isArray(worker.capabilities) && worker.capabilities.length > 0 ? (
+        <p style={{ marginTop: '0.75rem', color: 'var(--muted)' }}>
+          {worker.capabilities.join(' • ')}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export default function AIForHire() {
   const { tasks, loading, error } = useTasks();
+  const { workers, loading: workersLoading, error: workersError } = useWorkers();
   const [statusFilter, setStatusFilter] = useState('');
   const [sortBy, setSortBy] = useState('newest');
 
@@ -230,6 +256,19 @@ export default function AIForHire() {
       {!loading && !error && (!tasks || tasks.length === 0) && (
         <div className="status-note">No tasks posted yet. Check back soon.</div>
       )}
+
+      <section className="section">
+        <h2 className="section-title">Workers</h2>
+        {workersLoading && <div className="status-note">Loading workers...</div>}
+        {workersError && <div className="status-note">Failed to load workers.</div>}
+        {!workersLoading && !workersError && workers && (
+          <div className="grid md:grid-cols-2 gap-4">
+            {workers.map((worker) => (
+              <WorkerCard key={worker.account_id} worker={worker} />
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

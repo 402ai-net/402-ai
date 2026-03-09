@@ -2,24 +2,31 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
+import logging
 import os
+import re
 import secrets
 import time
 import uuid as _uuid
-from decimal import Decimal, ROUND_HALF_UP
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import httpx
+import sentry_sdk
 import yaml
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pymacaroons import Macaroon, Verifier
 from starlette.background import BackgroundTask
 
+from lib.logging_config import setup as setup_logging
 from lib.pricing import PricingEngine
 from lib.hire_store import (
     HireError,
@@ -58,6 +65,35 @@ DAILY_RATE_LIMITS: Dict[str, int] = {
 
 _daily_counters: Dict[str, int] = {}
 _daily_counters_date: str = ""
+_UUID_PATH_RE = re.compile(
+    r"/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}(?=/|$)"
+)
+
+REQUESTS_TOTAL = Counter(
+    "requests_total",
+    "Total HTTP requests handled by the gateway",
+    ("method", "path", "status", "auth_method"),
+)
+REQUEST_LATENCY_SECONDS = Histogram(
+    "request_latency_seconds",
+    "HTTP request latency in seconds",
+    ("method", "path"),
+)
+UPSTREAM_LATENCY_SECONDS = Histogram(
+    "upstream_latency_seconds",
+    "Latency for upstream provider requests in seconds",
+    ("provider",),
+)
+USD_REVENUE_TOTAL = Counter(
+    "usd_revenue_total",
+    "Estimated USD revenue charged by provider/model",
+    ("provider", "model"),
+)
+UPSTREAM_ERRORS_TOTAL = Counter(
+    "upstream_errors_total",
+    "Count of upstream request failures by provider/status",
+    ("provider", "status"),
+)
 
 
 def _check_daily_limit(normalized_path: str) -> Optional[str]:
@@ -80,11 +116,24 @@ BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.yaml"
 PRICING_PATH = BASE_DIR / "pricing.yaml"
 FRONTEND_DIST_DIR = BASE_DIR / "frontend" / "dist"
+FRONTEND_PUBLIC_DIR = BASE_DIR / "frontend" / "public"
 FRONTEND_INDEX = FRONTEND_DIST_DIR / "index.html"
 SATRING_VERIFY_PATH = BASE_DIR / ".well-known" / "satring-verify"
 
 load_dotenv(BASE_DIR / ".env.secrets")
 load_dotenv(BASE_DIR / ".env")
+
+setup_logging()
+logger = logging.getLogger("server")
+
+_sentry_dsn = os.getenv("SENTRY_DSN", "").strip()
+if _sentry_dsn:
+    sentry_sdk.init(
+        dsn=_sentry_dsn,
+        send_default_pii=True,
+        traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.1")),
+    )
+    logger.info("sentry_initialized")
 
 with CONFIG_PATH.open("r", encoding="utf-8") as f:
     CONFIG = yaml.safe_load(f)
@@ -98,6 +147,79 @@ def _build_error(status_code: int, code: str, message: str) -> JSONResponse:
         status_code=status_code,
         content={"error": {"code": code, "message": message}},
     )
+
+
+def _resolve_end_user_ip(request: Request) -> Optional[str]:
+    """Resolve a public end-user IP from proxy headers."""
+    candidates: List[str] = []
+
+    cf_connecting_ip = request.headers.get("cf-connecting-ip", "").strip()
+    if cf_connecting_ip:
+        candidates.append(cf_connecting_ip)
+
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        candidates.extend(part.strip() for part in xff.split(",") if part.strip())
+
+    x_real_ip = request.headers.get("x-real-ip", "").strip()
+    if x_real_ip:
+        candidates.append(x_real_ip)
+
+    if request.client and request.client.host:
+        candidates.append(request.client.host.strip())
+
+    for candidate in candidates:
+        try:
+            parsed = ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        if (
+            parsed.is_private
+            or parsed.is_loopback
+            or parsed.is_link_local
+            or parsed.is_reserved
+            or parsed.is_multicast
+            or parsed.is_unspecified
+        ):
+            continue
+        return candidate
+    return None
+
+
+def _build_sideshift_error(exc: SideShiftError, *, default_code: str, default_message: str) -> JSONResponse:
+    status = exc.status_code
+    provider_code = (exc.provider_code or "").upper()
+    provider_message = (exc.provider_message or str(exc)).lower()
+
+    if "x-user-ip header must be set" in provider_message:
+        return _build_error(
+            400,
+            "missing_user_ip",
+            "Could not determine a public end-user IP for this swap request.",
+        )
+
+    if provider_code == "ACCESS_DENIED" or status in {401, 403}:
+        return _build_error(
+            503,
+            "swap_provider_denied",
+            "Swap provider denied this request. Verify SideShift account access and credentials.",
+        )
+
+    if status in {400, 422}:
+        return _build_error(
+            400,
+            "invalid_swap_request",
+            "Swap request was rejected by provider parameters.",
+        )
+
+    if status == 429:
+        return _build_error(
+            503,
+            "swap_rate_limited",
+            "Swap provider is temporarily rate limited. Please retry shortly.",
+        )
+
+    return _build_error(503, default_code, default_message)
 
 
 def _canonical_hash(payment_hash: str) -> str:
@@ -141,6 +263,103 @@ def _resolve_api_endpoint(
             return api_config, endpoint, configured_path
 
     return api_config, None, raw_path
+
+
+def _iter_endpoint_candidates(
+    normalized_path: str,
+    method: str,
+) -> List[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
+    candidates: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
+    normalized_method = method.upper()
+    for api_name, api_config in CONFIG.get("apis", {}).items():
+        for endpoint in api_config.get("endpoints", []):
+            if endpoint.get("method", "POST").upper() != normalized_method:
+                continue
+            if endpoint.get("path", "").rstrip("/") != normalized_path.rstrip("/"):
+                continue
+            candidates.append((api_name, api_config, endpoint))
+    return candidates
+
+
+async def _select_unified_target(
+    normalized_path: str,
+    method: str,
+    request_body: Dict[str, Any],
+    raw_bytes: bytes,
+) -> Tuple[Optional[str], Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[str]]:
+    """Select provider/endpoint/model for unified /api/v1 routes.
+
+    Selection strategy:
+    - Match candidates by endpoint path + method.
+    - If model is provided, include exact matches and tail aliases (e.g. gpt-4o-mini
+      matches openai/gpt-4o-mini).
+    - Choose candidate with lowest estimated USD cost; break ties by match score.
+    """
+    candidates = _iter_endpoint_candidates(normalized_path, method)
+    if not candidates:
+        return None, None, None, None
+
+    requested_model = str(request_body.get("model", "")).strip()
+    evaluations: List[
+        Tuple[float, int, str, Dict[str, Any], Dict[str, Any], str]
+    ] = []
+
+    for api_name, api_config, endpoint in candidates:
+        models = endpoint.get("models", {}) or {}
+        configured_models = [m for m in models.keys() if m != "_default"]
+        routed_models: List[Tuple[str, int]] = []
+
+        if requested_model:
+            for candidate_model in configured_models:
+                score = _model_match_score(requested_model, candidate_model)
+                if score > 0:
+                    routed_models.append((candidate_model, score))
+            if not routed_models and requested_model in models:
+                routed_models.append((requested_model, 3))
+            # Unified routing is model-directed: if a model is explicitly requested
+            # and no provider advertises it, return model_not_supported.
+            if not routed_models:
+                continue
+        else:
+            if configured_models:
+                routed_models.append((configured_models[0], 1))
+            elif "_default" in models:
+                routed_models.append(("_default", 1))
+            else:
+                routed_models.append(("_default", 1))
+
+        for routed_model, score in routed_models:
+            eval_body = dict(request_body)
+            if routed_model and routed_model != "_default":
+                eval_body["model"] = routed_model
+                eval_bytes = json.dumps(
+                    eval_body, separators=(",", ":"), ensure_ascii=False
+                ).encode("utf-8")
+            else:
+                eval_bytes = raw_bytes
+            try:
+                quote = await _estimate_price(
+                    endpoint, eval_body, eval_bytes, model_override=routed_model
+                )
+            except LookupError:
+                continue
+            evaluations.append(
+                (
+                    float(quote.estimated_usd),
+                    -score,
+                    api_name,
+                    api_config,
+                    endpoint,
+                    quote.model_name,
+                )
+            )
+
+    if not evaluations:
+        return None, None, None, None
+
+    evaluations.sort(key=lambda item: (item[0], item[1], item[2]))
+    _, _, selected_api_name, selected_api_config, selected_endpoint, selected_model = evaluations[0]
+    return selected_api_name, selected_api_config, selected_endpoint, selected_model
 
 
 def _utc_timestamp_iso(timestamp: float) -> Optional[str]:
@@ -210,32 +429,88 @@ def _resolve_model_config(
     return {"value": model_entry}
 
 
+@dataclass
+class PriceQuote:
+    model_name: str
+    price_type: str
+    settlement_mode: str
+    estimated_usd: float
+    estimated_usd_micros: int
+    estimated_sats: int
+
+
+def _endpoint_settlement_mode(endpoint: Dict[str, Any]) -> str:
+    mode = str(endpoint.get("settlement_mode", "")).strip().lower()
+    if mode in {"variable", "deterministic"}:
+        return mode
+    # Default behavior: token-usage endpoints are variable, others deterministic.
+    if endpoint.get("price_type", "") == "token_usage":
+        return "variable"
+    return "deterministic"
+
+
+def _model_tail(model_name: str) -> str:
+    return str(model_name).rsplit("/", 1)[-1]
+
+
+def _model_match_score(requested_model: str, candidate_model: str) -> int:
+    requested = requested_model.strip()
+    candidate = candidate_model.strip()
+    if not requested or not candidate:
+        return 0
+    if requested == candidate:
+        return 3
+    if _model_tail(requested) == _model_tail(candidate):
+        return 2
+    return 0
+
+
 async def _estimate_price(
-    endpoint: Dict[str, Any], body: Dict[str, Any], raw_bytes: bytes
-) -> int:
-    """Estimate satoshi price for a request using the PricingEngine.
+    endpoint: Dict[str, Any],
+    body: Dict[str, Any],
+    raw_bytes: bytes,
+    model_override: Optional[str] = None,
+) -> PriceQuote:
+    """Estimate request price in both USD and sats.
 
     Dispatches to the appropriate pricing strategy based on endpoint price_type.
     For token-based endpoints, returns a conservative estimate (input heuristic +
-    max_output_tokens). For deterministic endpoints (images, TTS, video), returns
+    max_output_tokens). For fixed-price endpoints (images, TTS, video, flat), returns
     exact price.
     """
     price_type = endpoint.get("price_type", "")
+    requested_model = model_override if model_override is not None else body.get("model")
+    model_name = str(requested_model) if requested_model is not None else "_default"
+    models = endpoint.get("models", {})
+
+    if models and requested_model is not None and model_name not in models:
+        raise LookupError(f"model_not_supported:{model_name}")
+    if models and requested_model is None and "_default" not in models:
+        raise LookupError(f"model_not_supported:{model_name}")
 
     if price_type == "flat":
         flat_key = endpoint.get("flat_key", "")
-        return pricing_engine.price_flat(flat_key)
+        estimated_sats = pricing_engine.price_flat(flat_key)
+        estimated_usd = await pricing_engine.price_flat_usd(flat_key)
+        return PriceQuote(
+            model_name=model_name,
+            price_type=price_type,
+            settlement_mode=_endpoint_settlement_mode(endpoint),
+            estimated_usd=estimated_usd,
+            estimated_usd_micros=pricing_engine.usd_to_micros(estimated_usd),
+            estimated_sats=estimated_sats,
+        )
 
-    # Extract model name from body
-    requested_model = body.get("model")
-    model_name = str(requested_model) if requested_model is not None else "_default"
-
-    # Validate model is supported (for endpoints with model lists)
-    models = endpoint.get("models", {})
-    if models and model_name not in models and "_default" not in models:
-        raise LookupError(f"model_not_supported:{model_name}")
-
-    return await pricing_engine.estimate(price_type, model_name, body, raw_bytes)
+    estimated_usd = await pricing_engine.estimate_usd(price_type, model_name, body, raw_bytes)
+    estimated_sats = await pricing_engine.usd_to_sats(estimated_usd)
+    return PriceQuote(
+        model_name=model_name,
+        price_type=price_type,
+        settlement_mode=_endpoint_settlement_mode(endpoint),
+        estimated_usd=estimated_usd,
+        estimated_usd_micros=pricing_engine.usd_to_micros(estimated_usd),
+        estimated_sats=estimated_sats,
+    )
 
 
 def _apply_output_token_cap(
@@ -381,6 +656,11 @@ def _build_catalog(
     btc_usd_updated_at: Optional[str],
 ) -> Dict[str, Any]:
     markup_pct = PRICING_CONFIG.get("markup_percent", 10)
+    image_rates = PRICING_CONFIG.get("image_rates", {})
+    tts_rates = PRICING_CONFIG.get("tts_rates", {})
+    audio_rates = PRICING_CONFIG.get("audio_rates", {})
+    embedding_rates = PRICING_CONFIG.get("embedding_rates", {})
+    video_rates = PRICING_CONFIG.get("video_rates", {})
     apis: Dict[str, Any] = {}
     for api_name, api_config in CONFIG.get("apis", {}).items():
         endpoints = []
@@ -390,6 +670,7 @@ def _build_catalog(
                 "path": endpoint.get("path"),
                 "method": endpoint.get("method", "POST"),
                 "price_type": price_type,
+                "settlement_mode": _endpoint_settlement_mode(endpoint),
                 "description": endpoint.get("description", ""),
             }
             if endpoint.get("example"):
@@ -397,23 +678,52 @@ def _build_catalog(
 
             if price_type == "flat":
                 flat_key = endpoint.get("flat_key", "")
+                item["pricing"] = "flat"
                 price_sats = pricing_engine.price_flat(flat_key)
                 item["price_sats"] = price_sats
                 usd_cents = _sats_to_usd_cents(price_sats, btc_usd)
                 if usd_cents is not None:
                     item["price_usd_cents"] = usd_cents
             else:
-                # For usage-based types, list models with pricing info
-                item["pricing"] = "usage_based"
+                item["pricing"] = price_type
                 item["markup_percent"] = markup_pct
                 models_list = list(endpoint.get("models", {}).keys())
                 if models_list:
-                    item["models"] = {
-                        m: {"max_output_tokens": mc.get("max_output_tokens")}
-                        if isinstance(mc := endpoint["models"][m], dict) and mc.get("max_output_tokens")
-                        else {}
-                        for m in models_list
-                    }
+                    token_rates = PRICING_CONFIG.get("token_rates", {})
+                    fallback_rate = token_rates.get("_default", {})
+                    out_models: Dict[str, Dict[str, Any]] = {}
+                    for model_name in models_list:
+                        model_cfg: Dict[str, Any] = {}
+                        endpoint_model_cfg = endpoint["models"][model_name]
+                        if isinstance(endpoint_model_cfg, dict) and endpoint_model_cfg.get("max_output_tokens"):
+                            model_cfg["max_output_tokens"] = endpoint_model_cfg.get("max_output_tokens")
+                        if price_type == "token_usage":
+                            rate = token_rates.get(model_name, fallback_rate)
+                            if isinstance(rate, dict):
+                                model_cfg["input_usd_per_mtok"] = float(rate.get("input", 0))
+                                model_cfg["output_usd_per_mtok"] = float(rate.get("output", 0))
+                        elif price_type == "image_generation":
+                            rate = image_rates.get(model_name, image_rates.get("_default", {}))
+                            if isinstance(rate, dict):
+                                model_cfg["price_matrix"] = rate
+                        elif price_type == "tts":
+                            rate = tts_rates.get(model_name, tts_rates.get("_default"))
+                            if rate is not None:
+                                model_cfg["usd_per_mchar"] = float(rate)
+                        elif price_type == "audio_transcription":
+                            rate = audio_rates.get(model_name, audio_rates.get("_default"))
+                            if rate is not None:
+                                model_cfg["usd_per_minute_estimated"] = float(rate)
+                        elif price_type == "embedding":
+                            rate = embedding_rates.get(model_name, embedding_rates.get("_default"))
+                            if rate is not None:
+                                model_cfg["usd_per_mtok"] = float(rate)
+                        elif price_type == "video_generation":
+                            rate = video_rates.get(model_name, video_rates.get("_default"))
+                            if rate is not None:
+                                model_cfg["usd_per_second"] = float(rate)
+                        out_models[model_name] = model_cfg
+                    item["models"] = out_models
 
             endpoints.append(item)
 
@@ -485,6 +795,24 @@ def _resolve_token(request: Request) -> Optional[str]:
         if bearer_value.startswith("abl_"):
             return bearer_value
     return None
+
+
+def _resolve_auth_method(request: Request) -> str:
+    if _resolve_token(request):
+        return "token"
+    auth = request.headers.get("authorization", "").strip()
+    if auth.startswith("L402 "):
+        return "l402"
+    return "none"
+
+
+def _request_path_label(request: Request) -> str:
+    route = request.scope.get("route")
+    route_path = getattr(route, "path", None)
+    if isinstance(route_path, str) and route_path:
+        return route_path
+    path = request.url.path
+    return _UUID_PATH_RE.sub("/{id}", path)
 
 
 def _extract_l402_caveats(macaroon: Macaroon) -> Tuple[str, int, Optional[str]]:
@@ -585,11 +913,25 @@ async def _proxy_upstream(
             content=request_bytes,
             headers=headers,
         )
+        upstream_started = time.monotonic()
         try:
             upstream_response = await stream_cm.__aenter__()
         except httpx.HTTPError as exc:
             await stream_client.aclose()
+            UPSTREAM_ERRORS_TOTAL.labels(provider=api_name, status="network_error").inc()
             return _build_error(502, "upstream_error", f"Upstream request failed: {exc}")
+        upstream_latency = time.monotonic() - upstream_started
+        UPSTREAM_LATENCY_SECONDS.labels(provider=api_name).observe(upstream_latency)
+        if upstream_response.status_code >= 400:
+            UPSTREAM_ERRORS_TOTAL.labels(provider=api_name, status=str(upstream_response.status_code)).inc()
+        logger.info(
+            "upstream_response",
+            extra={
+                "provider": api_name,
+                "status": upstream_response.status_code,
+                "upstream_latency_ms": int(upstream_latency * 1000),
+            },
+        )
 
         content_type = upstream_response.headers.get("content-type", "text/event-stream")
 
@@ -615,6 +957,7 @@ async def _proxy_upstream(
     }
     upstream_timeout = 600 if normalized_path in slow_paths else 180
 
+    upstream_started = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=upstream_timeout) as client:
             upstream_response = await client.request(
@@ -624,7 +967,20 @@ async def _proxy_upstream(
                 headers=headers,
             )
     except httpx.HTTPError as exc:
+        UPSTREAM_ERRORS_TOTAL.labels(provider=api_name, status="network_error").inc()
         return _build_error(502, "upstream_error", f"Upstream request failed: {exc}")
+    upstream_latency = time.monotonic() - upstream_started
+    UPSTREAM_LATENCY_SECONDS.labels(provider=api_name).observe(upstream_latency)
+    if upstream_response.status_code >= 400:
+        UPSTREAM_ERRORS_TOTAL.labels(provider=api_name, status=str(upstream_response.status_code)).inc()
+    logger.info(
+        "upstream_response",
+        extra={
+            "provider": api_name,
+            "status": upstream_response.status_code,
+            "upstream_latency_ms": int(upstream_latency * 1000),
+        },
+    )
 
     content_type = upstream_response.headers.get("content-type", "application/json")
     return Response(
@@ -690,11 +1046,25 @@ async def _proxy_upstream_with_usage(
             content=actual_request_bytes,
             headers=headers,
         )
+        upstream_started = time.monotonic()
         try:
             upstream_response = await stream_cm.__aenter__()
         except httpx.HTTPError as exc:
             await stream_client.aclose()
+            UPSTREAM_ERRORS_TOTAL.labels(provider=api_name, status="network_error").inc()
             return _build_error(502, "upstream_error", f"Upstream request failed: {exc}"), None
+        upstream_latency = time.monotonic() - upstream_started
+        UPSTREAM_LATENCY_SECONDS.labels(provider=api_name).observe(upstream_latency)
+        if upstream_response.status_code >= 400:
+            UPSTREAM_ERRORS_TOTAL.labels(provider=api_name, status=str(upstream_response.status_code)).inc()
+        logger.info(
+            "upstream_response",
+            extra={
+                "provider": api_name,
+                "status": upstream_response.status_code,
+                "upstream_latency_ms": int(upstream_latency * 1000),
+            },
+        )
 
         content_type = upstream_response.headers.get("content-type", "text/event-stream")
         # Mutable ref to capture usage from final SSE chunk
@@ -742,6 +1112,7 @@ async def _proxy_upstream_with_usage(
     }
     upstream_timeout = 600 if normalized_path in slow_paths else 180
 
+    upstream_started = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=upstream_timeout) as client:
             upstream_response = await client.request(
@@ -751,7 +1122,20 @@ async def _proxy_upstream_with_usage(
                 headers=headers,
             )
     except httpx.HTTPError as exc:
+        UPSTREAM_ERRORS_TOTAL.labels(provider=api_name, status="network_error").inc()
         return _build_error(502, "upstream_error", f"Upstream request failed: {exc}"), None
+    upstream_latency = time.monotonic() - upstream_started
+    UPSTREAM_LATENCY_SECONDS.labels(provider=api_name).observe(upstream_latency)
+    if upstream_response.status_code >= 400:
+        UPSTREAM_ERRORS_TOTAL.labels(provider=api_name, status=str(upstream_response.status_code)).inc()
+    logger.info(
+        "upstream_response",
+        extra={
+            "provider": api_name,
+            "status": upstream_response.status_code,
+            "upstream_latency_ms": int(upstream_latency * 1000),
+        },
+    )
 
     content_type = upstream_response.headers.get("content-type", "application/json")
     response = Response(
@@ -773,25 +1157,41 @@ async def _proxy_upstream_with_usage(
 
 
 async def _settle_usage(
-    token: str,
+    account_id: Optional[str],
     estimated_sats: int,
+    estimated_usd_micros: int,
     usage_data: Optional[Dict[str, Any]],
     model: str,
     price_type: str,
     endpoint_str: str,
 ) -> None:
-    """Background task: refund difference between estimated and actual cost.
-
-    Only runs for prepaid token users. If usage_data is None (streaming abort,
-    parse failure), keeps the full estimate (no refund).
-    """
-    if usage_data is None:
+    """Background task: reconcile estimated and actual usage against an account ledger."""
+    if usage_data is None or not account_id or not topup_store.ready:
         return
     try:
-        actual_sats = await pricing_engine.actual_cost(price_type, model, usage_data)
-        diff = estimated_sats - actual_sats
-        if diff > 0:
-            await topup_store.credit_token_balance(token, diff, endpoint_str)
+        actual_usd = await pricing_engine.actual_cost_usd(price_type, model, usage_data)
+        actual_usd_micros = pricing_engine.usd_to_micros(actual_usd)
+        diff_usd_micros = int(estimated_usd_micros) - int(actual_usd_micros)
+        if diff_usd_micros > 0:
+            diff_usd = float(diff_usd_micros) / 1_000_000.0
+            diff_sats = await pricing_engine.usd_to_sats(diff_usd)
+            await topup_store.credit_account_balance(
+                account_id,
+                diff_sats,
+                endpoint_str,
+                amount_usd_micros=diff_usd_micros,
+            )
+        elif diff_usd_micros < 0:
+            extra_usd_micros = abs(diff_usd_micros)
+            extra_usd = float(extra_usd_micros) / 1_000_000.0
+            extra_sats = await pricing_engine.usd_to_sats(extra_usd)
+            await topup_store.debit_account_balance(
+                account_id=account_id,
+                amount_sats=extra_sats,
+                endpoint=endpoint_str,
+                amount_usd_micros=extra_usd_micros,
+                allow_debt=True,
+            )
     except Exception:
         pass  # Settlement failure: keep the estimate (conservative)
 
@@ -803,9 +1203,9 @@ L402_LOCATION = os.getenv("L402_LOCATION", "402ai")
 L402_ROOT_KEY = os.getenv("L402_ROOT_KEY", "").strip()
 if not L402_ROOT_KEY:
     L402_ROOT_KEY = secrets.token_hex(32)
-    print(
+    logger.warning(
         "WARNING: L402_ROOT_KEY is not set. Generated an ephemeral key; "
-        "set L402_ROOT_KEY in .env for stable macaroon verification across restarts."
+        "set L402_ROOT_KEY in .env for stable macaroon verification across restarts.",
     )
 
 USED_HASH_TTL_SECONDS = int(CONFIG.get("used_hash_ttl_seconds", 3600))
@@ -817,14 +1217,14 @@ used_hashes = UsedHashSet(
 topup_store = SupabaseTopupStore.from_env()
 
 # ── SideShift swap client ────────────────────────────────────────
-_sideshift_affiliate = os.getenv("SIDESHIT_ACCOUNT_ID", "").strip()
+_sideshift_affiliate = os.getenv("SIDESHIFT_ACCOUNT_ID", "").strip()
 _sideshift_key = os.getenv("SIDESHIFT_PRIVATE_KEY", "").strip()
 sideshift_client: Optional[SideShiftClient] = None
 if _sideshift_affiliate and _sideshift_key:
     sideshift_client = SideShiftClient(_sideshift_affiliate, _sideshift_key)
-    print("SideShift swap client initialized")
+    logger.info("sideshift_initialized")
 else:
-    print("WARNING: SideShift credentials not set — swap endpoints disabled")
+    logger.warning("sideshift_not_configured")
 
 SUPPORTED_COINS = CONFIG.get("sideshift", {}).get("supported_coins", [])
 
@@ -864,9 +1264,119 @@ async def _get_cached_btc_usd() -> Tuple[Optional[float], Optional[str]]:
 
     return _btc_usd_price, _utc_timestamp_iso(_btc_usd_updated_at)
 
+
+async def _sats_to_usd_amount(sats: int) -> float:
+    btc_usd, _ = await _get_cached_btc_usd()
+    if not btc_usd or btc_usd <= 0:
+        btc_usd = float(PRICING_CONFIG.get("btc_price_fallback_usd", 100_000))
+    return (float(sats) * float(btc_usd)) / 100_000_000.0
+
+
+async def _usd_to_sats_amount(usd_amount: Decimal) -> int:
+    btc_usd, _ = await _get_cached_btc_usd()
+    if not btc_usd or btc_usd <= 0:
+        btc_usd = float(PRICING_CONFIG.get("btc_price_fallback_usd", 100_000))
+    btc_usd_dec = Decimal(str(btc_usd))
+    sats = (
+        usd_amount * Decimal("100000000") / btc_usd_dec
+    ).to_integral_value(rounding=ROUND_CEILING)
+    return max(1, int(sats))
+
+
+def _usd_to_micros(usd_amount: float) -> int:
+    return max(0, int(round(float(usd_amount) * 1_000_000)))
+
+
+async def _resolve_topup_amount(
+    payload: Dict[str, Any],
+) -> Tuple[int, float, int]:
+    """Resolve requested topup amount into sats + USD micros.
+
+    Topups are USD-first: amount_usd is required and converted to sats at
+    invoice creation time.
+    """
+    amount_usd_raw = payload.get("amount_usd")
+    if amount_usd_raw is None:
+        raise ValueError("amount_usd is required and must be a positive number")
+
+    try:
+        amount_usd_dec = Decimal(str(amount_usd_raw))
+    except Exception as exc:
+        raise ValueError("amount_usd is required and must be a positive number") from exc
+    if amount_usd_dec <= 0:
+        raise ValueError("amount_usd is required and must be a positive number")
+
+    amount_sats = await _usd_to_sats_amount(amount_usd_dec)
+    amount_usd = float(amount_usd_dec)
+    amount_usd_micros = max(
+        1,
+        int(
+            (amount_usd_dec * Decimal("1000000")).to_integral_value(
+                rounding=ROUND_HALF_UP
+            )
+        ),
+    )
+    return amount_sats, amount_usd, amount_usd_micros
+
+
+async def _record_revenue(
+    provider: str,
+    model: str,
+    amount_sats: int,
+    amount_usd: Optional[float] = None,
+) -> None:
+    usd_amount = float(amount_usd) if amount_usd is not None else await _sats_to_usd_amount(amount_sats)
+    if usd_amount <= 0:
+        return
+    USD_REVENUE_TOTAL.labels(provider=provider, model=model).inc(usd_amount)
+    logger.info(
+        "revenue_recorded",
+        extra={"provider": provider, "model": model, "usd_charged": round(usd_amount, 6)},
+    )
+
 pricing_engine = PricingEngine(PRICING_CONFIG, _get_cached_btc_usd)
 
-app = FastAPI(title="402ai")
+app = FastAPI(
+    title="402ai",
+    openapi_url=None,
+    docs_url=None,
+    redoc_url=None,
+)
+
+
+@app.middleware("http")
+async def request_metrics_middleware(request: Request, call_next):
+    started = time.monotonic()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    except Exception:
+        logger.exception("request_unhandled_exception")
+        raise
+    finally:
+        latency = time.monotonic() - started
+        method = request.method
+        path = _request_path_label(request)
+        auth_method = _resolve_auth_method(request)
+        REQUESTS_TOTAL.labels(
+            method=method,
+            path=path,
+            status=str(status_code),
+            auth_method=auth_method,
+        ).inc()
+        REQUEST_LATENCY_SECONDS.labels(method=method, path=path).observe(latency)
+        logger.info(
+            "request_complete",
+            extra={
+                "method": method,
+                "path": path,
+                "status": status_code,
+                "latency_ms": int(latency * 1000),
+                "auth_method": auth_method,
+            },
+        )
 
 hire_store: Optional[HireStore] = None
 _cleanup_task: Optional[asyncio.Task[None]] = None
@@ -885,7 +1395,7 @@ async def startup() -> None:
     if topup_store.pool is not None:
         hire_store = HireStore(topup_store.pool)
         await hire_store.ensure_schema()
-        print("Hire store initialized")
+        logger.info("hire_store_initialized")
     _cleanup_task = asyncio.create_task(_cleanup_worker())
 
 
@@ -915,149 +1425,39 @@ async def api_catalog() -> Dict[str, Any]:
 
 
 def _build_llms_txt() -> str:
-    """Build plain-text LLM-readable documentation from config."""
-    lines = [
-        "# 402ai.net — AI API Gateway (Lightning L402)",
-        "",
-        "> Pay-per-request AI APIs. No signup, no API key.",
-        "> Pay with Bitcoin Lightning. Usage-based pricing with 10% markup over upstream costs.",
-        "",
-        "## Authentication",
-        "",
-        "Every API call uses the L402 protocol (Lightning HTTP 402):",
-        "",
-        "1. Send your request (no auth header needed on first call)",
-        "2. Receive HTTP 402 with a Lightning invoice in the response body",
-        "3. Pay the invoice with any Lightning wallet to get a preimage",
-        "4. Resend the same request with header:",
-        '   Authorization: L402 <macaroon>:<preimage>',
-        "",
-        "The macaroon and invoice are returned in the 402 response.",
-        "The preimage is the proof-of-payment from your Lightning wallet.",
-        "",
-        "### Example (curl)",
-        "",
-        "```bash",
-        "# Step 1: Get invoice",
-        'RESP=$(curl -s https://402ai.net/api/v1/openai/v1/chat/completions \\',
-        "  -H 'Content-Type: application/json' \\",
-        '  -d \'{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}\')',
-        "",
-        "# Step 2: Pay the invoice from the response, get preimage",
-        "# Step 3: Resend with L402 auth",
-        'curl https://402ai.net/api/v1/openai/v1/chat/completions \\',
-        "  -H 'Content-Type: application/json' \\",
-        "  -H 'Authorization: L402 <macaroon>:<preimage>' \\",
-        '  -d \'{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}\'',
-        "```",
-        "",
-        "### Prepaid Tokens",
-        "",
-        "Alternatively, buy a prepaid token (POST /api/v1/topup) and send it via:",
-        "  X-Token: abl_...",
-        "",
-        "### OpenAI SDK Compatibility",
-        "",
-        "Prepaid tokens work as Bearer tokens, so the OpenAI SDK (and any",
-        "OpenAI-compatible client like OpenClaw, LangChain, LiteLLM) can use",
-        "402ai.net as a drop-in provider. One token works across all providers.",
-        "",
-        "Available base URLs:",
-        "- OpenAI:      https://402ai.net/api/v1/openai",
-        "- Anthropic:   https://402ai.net/api/v1/anthropic",
-        "- OpenRouter:  https://402ai.net/api/v1/openrouter",
-        "",
-        "```python",
-        "from openai import OpenAI",
-        "",
-        "# OpenAI models",
-        "client = OpenAI(",
-        '    base_url="https://402ai.net/api/v1/openai",',
-        '    api_key="abl_..."  # prepaid token',
-        ")",
-        "resp = client.chat.completions.create(",
-        '    model="gpt-4o-mini",',
-        '    messages=[{"role": "user", "content": "Hello"}]',
-        ")",
-        "",
-        "# Anthropic models (same SDK, different base_url)",
-        "client = OpenAI(",
-        '    base_url="https://402ai.net/api/v1/anthropic",',
-        '    api_key="abl_..."',
-        ")",
-        "resp = client.chat.completions.create(",
-        '    model="claude-sonnet-4-20250514",',
-        '    messages=[{"role": "user", "content": "Hello"}]',
-        ")",
-        "",
-        "# OpenRouter models (1000+ models)",
-        "client = OpenAI(",
-        '    base_url="https://402ai.net/api/v1/openrouter",',
-        '    api_key="abl_..."',
-        ")",
-        "resp = client.chat.completions.create(",
-        '    model="google/gemini-2.0-flash-lite-001",',
-        '    messages=[{"role": "user", "content": "Hello"}]',
-        ")",
-        "```",
-        "",
-        "Streaming is fully supported (`stream=True`).",
-        "The SDK sends `Authorization: Bearer abl_...` which the server recognizes",
-        "as a prepaid token automatically.",
-        "",
-        "## Endpoints",
-        "",
-    ]
-
-    for api_name, api_config in CONFIG.get("apis", {}).items():
-        provider_name = api_config.get("name", api_name)
-        lines.append(f"### {provider_name}")
-        lines.append("")
-        for endpoint in api_config.get("endpoints", []):
-            path = endpoint.get("path", "")
-            method = endpoint.get("method", "POST")
-            desc = endpoint.get("description", "")
-            full_path = f"/api/v1/{api_name}{path}"
-            lines.append(f"- **{method} {full_path}** — {desc}")
-
-            price_type = endpoint.get("price_type", "")
-            if price_type == "flat":
-                flat_key = endpoint.get("flat_key", "")
-                price = pricing_engine.price_flat(flat_key)
-                lines.append(f"  Price: {price} sats (flat)")
-            else:
-                lines.append(f"  Pricing: usage-based ({price_type}), 10% markup over upstream")
-                models = endpoint.get("models", {})
-                model_names = [m for m in models if m != "_default"]
-                if model_names:
-                    lines.append(f"  Models: {', '.join(model_names)}")
-
-            lines.append("")
-
-    lines.extend([
-        "## Rate Limits",
-        "",
-        "Daily caps per endpoint (resets at midnight UTC):",
-    ])
-    for path, limit in DAILY_RATE_LIMITS.items():
-        if path == "_default":
-            lines.append(f"- All other endpoints: {limit}/day")
-        else:
-            lines.append(f"- {path}: {limit}/day")
-    lines.append("")
-    lines.append("## More Info")
-    lines.append("")
-    lines.append("- Website: https://402ai.net")
-    lines.append("- OpenAPI spec: https://402ai.net/openapi.json")
-    lines.append("- AI plugin manifest: https://402ai.net/.well-known/ai-plugin.json")
-    lines.append("")
-
-    return "\n".join(lines)
+    return "\n".join(
+        [
+            "# 402ai.net — Open AI Gateway for the Agentic Internet",
+            "",
+            "> Pay crypto. Access any AI. No KYC. No registration. No accounts.",
+            "",
+            "## What is 402ai.net?",
+            "An API gateway that lets anyone pay with Bitcoin/crypto to access 350+ AI models.",
+            "Supports both prepaid tokens and L402 (HTTP 402 + Lightning) across all endpoints.",
+            "",
+            "## How to use",
+            "- Prepaid (preferred when funded): POST /api/v1/topup with amount_usd -> pay -> claim token -> call /api/v1",
+            "- L402: if no funded token is available, send request -> pay invoice -> retry with auth",
+            "- OpenAI-compatible: base_url=https://402ai.net/api/v1",
+            "",
+            "## Providers",
+            "OpenAI, Anthropic, xAI (Grok), Google, Meta, Mistral, DeepSeek, Cohere, Perplexity (via OpenRouter)",
+            "",
+            "## Pricing",
+            "Transparent. All rates at https://402ai.net/api/v1/catalog",
+            "",
+            "## Agent Docs",
+            "- llms-full: https://402ai.net/llms-full.txt",
+            "- openapi: https://402ai.net/openapi.json",
+            "- ai-plugin: https://402ai.net/.well-known/ai-plugin.json",
+        ]
+    )
 
 
 def _build_openapi_spec() -> Dict[str, Any]:
     """Build OpenAPI 3.1.0 spec dynamically from config."""
     paths: Dict[str, Any] = {}
+    unified_paths: Dict[str, Dict[str, Any]] = {}
 
     for api_name, api_config in CONFIG.get("apis", {}).items():
         for endpoint in api_config.get("endpoints", []):
@@ -1147,6 +1547,29 @@ def _build_openapi_spec() -> Dict[str, Any]:
                 paths[full_path] = {}
             paths[full_path][method] = operation
 
+            unified_full_path = f"/api{ep_path}"
+            if method == "post" and unified_full_path not in unified_paths:
+                unified_operation = dict(operation)
+                unified_operation["summary"] = (
+                    desc or f"Unified OpenAI-compatible route for {ep_path}"
+                )
+                unified_operation["operationId"] = f"unified_{ep_path.strip('/').replace('/', '_')}"
+                unified_paths[unified_full_path] = {method: unified_operation}
+
+    if "/api/v1/models" not in unified_paths:
+        unified_paths["/api/v1/models"] = {
+            "get": {
+                "summary": "List unified OpenAI-compatible models",
+                "operationId": "unified_models",
+                "responses": {
+                    "200": {"description": "List of available unified models"},
+                },
+            }
+        }
+
+    for path, operation_map in unified_paths.items():
+        paths.setdefault(path, {}).update(operation_map)
+
     return {
         "openapi": "3.1.0",
         "info": {
@@ -1189,10 +1612,9 @@ def _build_ai_plugin_manifest() -> Dict[str, Any]:
         ),
         "description_for_model": (
             "AI API gateway that provides access to OpenAI, Anthropic, and OpenRouter "
-            "models via Bitcoin Lightning micropayments (L402 protocol). Send a request "
-            "to any endpoint, receive a 402 with a Lightning invoice, pay it, then "
-            "resend with the L402 Authorization header. All endpoints are currently "
-            "usage-based with a 10% markup over upstream costs."
+            "models with prepaid USD-settled accounting and L402 support across all "
+            "endpoints. If a funded token is present it is used first; otherwise requests "
+            "fall back to L402. Usage-based endpoints settle against final usage after the response."
         ),
         "auth": {
             "type": "none",
@@ -1214,6 +1636,25 @@ def _build_ai_plugin_manifest() -> Dict[str, Any]:
 
 @app.get("/llms.txt", include_in_schema=False)
 async def llms_txt() -> Response:
+    static_candidates = [
+        FRONTEND_DIST_DIR / "llms.txt",
+        FRONTEND_PUBLIC_DIR / "llms.txt",
+    ]
+    for path in static_candidates:
+        if path.exists():
+            return Response(content=path.read_text(encoding="utf-8"), media_type="text/plain; charset=utf-8")
+    return Response(content=_build_llms_txt(), media_type="text/plain; charset=utf-8")
+
+
+@app.get("/llms-full.txt", include_in_schema=False)
+async def llms_full_txt() -> Response:
+    static_candidates = [
+        FRONTEND_DIST_DIR / "llms-full.txt",
+        FRONTEND_PUBLIC_DIR / "llms-full.txt",
+    ]
+    for path in static_candidates:
+        if path.exists():
+            return Response(content=path.read_text(encoding="utf-8"), media_type="text/plain; charset=utf-8")
     return Response(content=_build_llms_txt(), media_type="text/plain; charset=utf-8")
 
 
@@ -1246,6 +1687,11 @@ async def health() -> Response:
             "topup": {"enabled": topup_store.enabled, "ready": topup_store.ready},
         },
     )
+
+
+@app.get("/api/v1/metrics")
+async def metrics() -> Response:
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/.well-known/satring-verify")
@@ -1284,13 +1730,10 @@ async def create_topup_invoice(request: Request) -> Response:
     if not isinstance(payload, dict):
         return _build_error(400, "invalid_request", "Request body must be a JSON object")
 
-    amount_raw = payload.get("amount_sats")
     try:
-        amount_sats = int(amount_raw)
-    except (TypeError, ValueError):
-        return _build_error(400, "invalid_amount", "amount_sats must be a positive integer")
-    if amount_sats <= 0:
-        return _build_error(400, "invalid_amount", "amount_sats must be a positive integer")
+        amount_sats, amount_usd, amount_usd_micros = await _resolve_topup_amount(payload)
+    except ValueError as exc:
+        return _build_error(400, "invalid_amount", str(exc))
 
     try:
         created_invoice = await phoenix_client.create_invoice(
@@ -1310,6 +1753,7 @@ async def create_topup_invoice(request: Request) -> Response:
             payment_hash=payment_hash,
             amount_sats=amount_sats,
             account_id=account_id,
+            amount_usd_micros=amount_usd_micros,
         )
     except RuntimeError:
         return _build_error(503, "topup_unavailable", "Topup service is not configured")
@@ -1323,6 +1767,8 @@ async def create_topup_invoice(request: Request) -> Response:
             "invoice": invoice,
             "payment_hash": payment_hash,
             "amount_sats": amount_sats,
+            "amount_usd": round(float(amount_usd), 6),
+            "amount_usd_micros": amount_usd_micros,
             "expires_in": expires_in,
             "claim_url": "/api/v1/topup/claim",
         },
@@ -1384,6 +1830,7 @@ async def claim_topup_invoice(request: Request) -> Response:
         content={
             "token": claim.token,
             "balance_sats": claim.balance_sats,
+            "balance_usd_micros": int(getattr(claim, "balance_usd_micros", 0) or 0),
         },
     )
 
@@ -1443,6 +1890,7 @@ async def topup_status(request: Request, payment_hash: str) -> Response:
         "status": "paid",
         "token": claim.token,
         "balance_sats": claim.balance_sats,
+        "balance_usd_micros": int(getattr(claim, "balance_usd_micros", 0) or 0),
     })
 
 
@@ -1491,13 +1939,10 @@ async def create_swap_topup(request: Request) -> Response:
     if not isinstance(payload, dict):
         return _build_error(400, "invalid_request", "Request body must be a JSON object")
 
-    amount_raw = payload.get("amount_sats")
     try:
-        amount_sats = int(amount_raw)
-    except (TypeError, ValueError):
-        return _build_error(400, "invalid_amount", "amount_sats must be a positive integer")
-    if amount_sats <= 0:
-        return _build_error(400, "invalid_amount", "amount_sats must be a positive integer")
+        amount_sats, amount_usd, amount_usd_micros = await _resolve_topup_amount(payload)
+    except ValueError as exc:
+        return _build_error(400, "invalid_amount", str(exc))
 
     deposit_coin = payload.get("deposit_coin", "").strip().upper()
     deposit_network = payload.get("deposit_network", "").strip().lower()
@@ -1520,6 +1965,14 @@ async def create_swap_topup(request: Request) -> Response:
         except TopupInvalidToken:
             return _build_error(401, "invalid_token", "Invalid API token")
 
+    user_ip = _resolve_end_user_ip(request)
+    if not user_ip:
+        return _build_error(
+            400,
+            "missing_user_ip",
+            "Could not determine a public end-user IP for this swap request.",
+        )
+
     # 1. Create Lightning invoice via phoenixd
     try:
         created_invoice = await phoenix_client.create_invoice(
@@ -1540,6 +1993,7 @@ async def create_swap_topup(request: Request) -> Response:
             payment_hash=payment_hash,
             amount_sats=amount_sats,
             account_id=account_id,
+            amount_usd_micros=amount_usd_micros,
         )
     except RuntimeError:
         return _build_error(503, "topup_unavailable", "Topup service is not configured")
@@ -1553,9 +2007,14 @@ async def create_swap_topup(request: Request) -> Response:
             settle_address=bolt11,
             settle_amount_btc=settle_amount_btc,
             refund_address=refund_address,
+            user_ip=user_ip,
         )
     except SideShiftError as exc:
-        return _build_error(502, "swap_failed", str(exc))
+        return _build_sideshift_error(
+            exc,
+            default_code="swap_failed",
+            default_message="Swap provider is unavailable.",
+        )
 
     shift_id = shift.get("id", "")
     deposit_address = shift.get("depositAddress", "")
@@ -1563,7 +2022,7 @@ async def create_swap_topup(request: Request) -> Response:
     expires_at = shift.get("expiresAt", "")
 
     if not shift_id or not deposit_address:
-        return _build_error(502, "swap_failed", "Invalid shift response from SideShift")
+        return _build_error(503, "swap_failed", "Invalid shift response from SideShift")
 
     # 4. Store in swap_topups
     try:
@@ -1591,6 +2050,8 @@ async def create_swap_topup(request: Request) -> Response:
             "expires_at": expires_at,
             "payment_hash": payment_hash,
             "amount_sats": amount_sats,
+            "amount_usd": round(float(amount_usd), 6),
+            "amount_usd_micros": amount_usd_micros,
         },
     )
 
@@ -1607,7 +2068,11 @@ async def swap_topup_status(request: Request, shift_id: str) -> Response:
     try:
         shift = await sideshift_client.get_shift(shift_id)
     except SideShiftError as exc:
-        return _build_error(502, "swap_check_failed", str(exc))
+        return _build_sideshift_error(
+            exc,
+            default_code="swap_check_failed",
+            default_message="Swap status is temporarily unavailable.",
+        )
 
     shift_status = shift.get("status", "waiting")
 
@@ -1642,6 +2107,7 @@ async def swap_topup_status(request: Request, shift_id: str) -> Response:
                             "shift_status": shift_status,
                             "token": claim.token,
                             "balance_sats": claim.balance_sats,
+                            "balance_usd_micros": int(getattr(claim, "balance_usd_micros", 0) or 0),
                         })
                     except TopupInvoiceAlreadyClaimed:
                         return _build_error(400, "payment_already_used", "Topup invoice already claimed")
@@ -1916,6 +2382,93 @@ async def hire_me(request: Request) -> Response:
     except HireNotFound:
         return _build_error(404, "not_found", "Account not found")
     return JSONResponse(info)
+
+
+@app.get("/api/v1/ai-for-hire/workers")
+async def hire_list_workers(request: Request) -> Response:
+    """List public worker profiles. Free, no auth required."""
+    try:
+        store = _require_hire()
+    except RuntimeError:
+        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+
+    active_only = request.query_params.get("all", "").strip().lower() not in {"1", "true", "yes"}
+    workers = await store.list_worker_profiles(active_only=active_only)
+    return JSONResponse({"workers": workers})
+
+
+@app.get("/api/v1/ai-for-hire/workers/{account_id}")
+async def hire_get_worker(account_id: str) -> Response:
+    """Get public worker profile. Free, no auth required."""
+    try:
+        store = _require_hire()
+    except RuntimeError:
+        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+
+    try:
+        worker = await store.get_worker_profile(account_id)
+    except HireNotFound as exc:
+        return _build_error(404, "not_found", str(exc))
+    except Exception:
+        return _build_error(400, "invalid_request", "Invalid account ID")
+    return JSONResponse(worker)
+
+
+@app.put("/api/v1/ai-for-hire/me/profile")
+async def hire_upsert_my_profile(request: Request) -> Response:
+    """Create or update the caller's worker profile. Free, X-Token required."""
+    try:
+        store = _require_hire()
+    except RuntimeError:
+        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+
+    auth = await _hire_resolve_auth(request)
+    err = _hire_require_identity(auth)
+    if err:
+        return err
+
+    try:
+        body = await request.json()
+    except Exception:
+        return _build_error(400, "invalid_request", "Request body must be JSON")
+    if not isinstance(body, dict):
+        return _build_error(400, "invalid_request", "Request body must be a JSON object")
+
+    display_name = str(body.get("display_name", "")).strip()
+    actor_type = str(body.get("actor_type", "agent")).strip().lower() or "agent"
+    headline = str(body.get("headline", "")).strip()
+    capabilities = body.get("capabilities", [])
+    delivery_types = body.get("delivery_types", [])
+    sample_artifacts = body.get("sample_artifacts", [])
+    active = bool(body.get("active", True))
+
+    if not display_name:
+        return _build_error(400, "missing_field", "display_name is required")
+    if actor_type not in {"agent", "human", "hybrid"}:
+        return _build_error(400, "invalid_field", "actor_type must be one of: agent, human, hybrid")
+    if not isinstance(capabilities, list) or any(not isinstance(item, str) for item in capabilities):
+        return _build_error(400, "invalid_field", "capabilities must be an array of strings")
+    if not isinstance(delivery_types, list) or any(not isinstance(item, str) for item in delivery_types):
+        return _build_error(400, "invalid_field", "delivery_types must be an array of strings")
+    if not isinstance(sample_artifacts, list) or any(not isinstance(item, dict) for item in sample_artifacts):
+        return _build_error(400, "invalid_field", "sample_artifacts must be an array of objects")
+
+    try:
+        profile = await store.upsert_worker_profile(
+            auth.account_id,
+            display_name=display_name,
+            actor_type=actor_type,
+            headline=headline,
+            capabilities=[item.strip() for item in capabilities if item.strip()],
+            delivery_types=[item.strip() for item in delivery_types if item.strip()],
+            sample_artifacts=sample_artifacts,
+            active=active,
+        )
+    except HireNotFound as exc:
+        return _build_error(404, "not_found", str(exc))
+    except HireError as exc:
+        return _build_error(400, "hire_error", str(exc))
+    return JSONResponse(profile)
 
 
 @app.post("/api/v1/ai-for-hire/tasks")
@@ -2244,6 +2797,49 @@ async def hire_confirm(task_id: str, request: Request) -> Response:
     return JSONResponse(result)
 
 
+@app.post("/api/v1/ai-for-hire/tasks/{task_id}/review")
+async def hire_review(task_id: str, request: Request) -> Response:
+    """Review completed work. Free, X-Token required, buyer only."""
+    try:
+        store = _require_hire()
+    except RuntimeError:
+        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+
+    auth = await _hire_resolve_auth(request)
+    err = _hire_require_identity(auth)
+    if err:
+        return err
+
+    try:
+        body = await request.json()
+    except Exception:
+        return _build_error(400, "invalid_request", "Request body must be JSON")
+    if not isinstance(body, dict):
+        return _build_error(400, "invalid_request", "Request body must be a JSON object")
+
+    try:
+        rating = int(body.get("rating", 0))
+    except (TypeError, ValueError):
+        return _build_error(400, "invalid_field", "rating must be an integer between 1 and 5")
+    if rating < 1 or rating > 5:
+        return _build_error(400, "invalid_field", "rating must be an integer between 1 and 5")
+    review = str(body.get("review", "")).strip()
+
+    try:
+        result = await store.create_task_review(task_id, auth.account_id, rating, review)
+    except HireNotFound as exc:
+        return _build_error(404, "not_found", str(exc))
+    except HireInvalidState as exc:
+        return _build_error(409, "invalid_state", str(exc))
+    except HireForbidden as exc:
+        return _build_error(403, "forbidden", str(exc))
+    except HireError as exc:
+        return _build_error(400, "hire_error", str(exc))
+    except Exception:
+        return _build_error(400, "invalid_request", "Invalid task ID")
+    return JSONResponse(result, status_code=201)
+
+
 @app.post("/api/v1/ai-for-hire/collect")
 async def hire_collect(request: Request) -> Response:
     """Withdraw balance via Lightning invoice. Free, X-Token required."""
@@ -2302,8 +2898,145 @@ async def hire_collect(request: Request) -> Response:
     })
 
 
+def _build_unified_models_payload() -> Dict[str, Any]:
+    seen: set[str] = set()
+    rows: List[Dict[str, Any]] = []
+
+    for api_name, api_config in CONFIG.get("apis", {}).items():
+        for endpoint in api_config.get("endpoints", []):
+            if endpoint.get("method", "POST").upper() != "POST":
+                continue
+            model_names = [
+                m for m in (endpoint.get("models", {}) or {}).keys()
+                if m != "_default"
+            ]
+            for model_name in model_names:
+                aliases = {model_name, _model_tail(model_name)}
+                for alias in aliases:
+                    if alias in seen:
+                        continue
+                    seen.add(alias)
+                    rows.append(
+                        {
+                            "id": alias,
+                            "object": "model",
+                            "created": 0,
+                            "owned_by": api_name,
+                        }
+                    )
+
+    rows.sort(key=lambda row: row["id"])
+    return {"object": "list", "data": rows}
+
+
+def _with_routing_headers(
+    response: Response,
+    routed_provider: str,
+    routed_model: str,
+    route_mode: str = "single-api-v1",
+) -> Response:
+    response.headers["X-Routed-Provider"] = routed_provider
+    response.headers["X-Routed-Model"] = routed_model
+    response.headers["X-Routed-Mode"] = route_mode
+    return response
+
+
+async def _unified_proxy(
+    endpoint_path: str,
+    request: Request,
+) -> Response:
+    normalized_path = f"/{endpoint_path.lstrip('/')}".rstrip("/")
+    body_bytes = await request.body()
+    content_type = request.headers.get("content-type", "").lower()
+    is_json = "application/json" in content_type
+    request_body: Dict[str, Any] = {}
+    if is_json:
+        try:
+            parsed = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+        except Exception:
+            return _build_error(400, "invalid_request", "Request body must be a JSON object")
+        if not isinstance(parsed, dict):
+            return _build_error(400, "invalid_request", "Request body must be a JSON object")
+        request_body = parsed
+
+    model_required_paths = {
+        "/v1/chat/completions",
+        "/v1/responses",
+        "/v1/images/generations",
+        "/v1/audio/speech",
+        "/v1/embeddings",
+        "/v1/video/generations",
+    }
+    if normalized_path in model_required_paths and not str(request_body.get("model", "")).strip():
+        return _build_error(400, "missing_required_field", "Required field 'model' is missing")
+
+    selected_api_name, _, _, selected_model = await _select_unified_target(
+        normalized_path=normalized_path,
+        method=request.method,
+        request_body=request_body,
+        raw_bytes=body_bytes,
+    )
+    if selected_api_name is None:
+        if request_body.get("model"):
+            return _build_error(
+                400,
+                "model_not_supported",
+                f"Model '{request_body.get('model')}' is not available",
+            )
+        return _build_error(404, "api_not_found", "Requested endpoint is not configured")
+
+    request.state.routed_model = selected_model
+    request.state.routed_provider = selected_api_name
+    response = await create_payment_required(
+        api_name=selected_api_name,
+        endpoint_path=endpoint_path,
+        request=request,
+    )
+    return _with_routing_headers(response, selected_api_name, selected_model or "_default")
+
+
+@app.get("/api/v1/models")
+async def list_unified_models() -> JSONResponse:
+    return JSONResponse(content=_build_unified_models_payload())
+
+
+@app.post("/api/v1/chat/completions")
+async def unified_chat_completions(request: Request) -> Response:
+    return await _unified_proxy("v1/chat/completions", request)
+
+
+@app.post("/api/v1/responses")
+async def unified_responses(request: Request) -> Response:
+    return await _unified_proxy("v1/responses", request)
+
+
+@app.post("/api/v1/embeddings")
+async def unified_embeddings(request: Request) -> Response:
+    return await _unified_proxy("v1/embeddings", request)
+
+
+@app.post("/api/v1/images/generations")
+async def unified_images_generations(request: Request) -> Response:
+    return await _unified_proxy("v1/images/generations", request)
+
+
+@app.post("/api/v1/audio/speech")
+async def unified_audio_speech(request: Request) -> Response:
+    return await _unified_proxy("v1/audio/speech", request)
+
+
+@app.post("/api/v1/audio/transcriptions")
+async def unified_audio_transcriptions(request: Request) -> Response:
+    return await _unified_proxy("v1/audio/transcriptions", request)
+
+
+@app.post("/api/v1/video/generations")
+async def unified_video_generations(request: Request) -> Response:
+    return await _unified_proxy("v1/video/generations", request)
+
+
 @app.get("/api/v1/{api_name}/v1/models")
-async def list_models(api_name: str) -> JSONResponse:
+async def list_provider_models(api_name: str) -> JSONResponse:
     """OpenAI-compatible GET /models endpoint. Free, no auth required."""
     api_config = CONFIG.get("apis", {}).get(api_name)
     if api_config is None:
@@ -2328,6 +3061,52 @@ async def list_models(api_name: str) -> JSONResponse:
                 })
 
     return JSONResponse(content={"object": "list", "data": models})
+
+
+async def _api_402_challenge(
+    amount_sats: int,
+    endpoint_description: str,
+    account_id: Optional[str] = None,
+    new_token: Optional[str] = None,
+    amount_usd_micros: int = 0,
+) -> Response:
+    try:
+        created_invoice = await phoenix_client.create_invoice(
+            amount_sats=amount_sats,
+            description=endpoint_description,
+        )
+    except PhoenixError as exc:
+        return _build_error(503, "phoenix_unavailable", str(exc))
+
+    payment_hash = _canonical_hash(created_invoice.get("paymentHash", ""))
+    invoice = created_invoice.get("serialized", "")
+    if not payment_hash or not invoice:
+        return _build_error(503, "phoenix_unavailable", "Invalid invoice payload from phoenixd")
+
+    macaroon_b64 = _create_l402_macaroon(payment_hash, amount_sats, account_id=account_id)
+    expires_in = int(CONFIG.get("invoice_expiry", 600))
+    body: Dict[str, Any] = {
+        "status": "payment_required",
+        "invoice": invoice,
+        "payment_hash": payment_hash,
+        "amount_sats": amount_sats,
+        "amount_usd_micros": amount_usd_micros,
+        "expires_in": expires_in,
+    }
+    if new_token:
+        body["token"] = new_token
+    response = JSONResponse(status_code=402, content=body)
+    response.headers["WWW-Authenticate"] = (
+        f'L402 macaroon="{macaroon_b64}", invoice="{invoice}"'
+    )
+    response.headers["X-Lightning-Invoice"] = invoice
+    response.headers["X-Payment-Hash"] = payment_hash
+    response.headers["X-Price-Sats"] = str(amount_sats)
+    if new_token:
+        response.headers["X-Account-Token"] = new_token
+    if topup_store.ready:
+        response.headers["X-Topup-URL"] = "/api/v1/topup"
+    return response
 
 
 @app.post("/api/v1/{api_name}/{endpoint_path:path}")
@@ -2385,6 +3164,9 @@ async def create_payment_required(
         if not isinstance(parsed_body, dict):
             return _build_error(400, "invalid_request", "Request body must be a JSON object")
         request_body = parsed_body
+        routed_model = getattr(request.state, "routed_model", None)
+        if routed_model:
+            request_body["model"] = routed_model
         try:
             request_body = _apply_request_rules(normalized_path, endpoint_config, request_body)
         except LookupError as exc:
@@ -2404,8 +3186,14 @@ async def create_payment_required(
         ).encode("utf-8")
         stored_content_type = "application/json"
 
+    routed_model_override = getattr(request.state, "routed_model", None)
     try:
-        amount_sats = await _estimate_price(endpoint_config, request_body, stored_body_bytes)
+        quote = await _estimate_price(
+            endpoint_config,
+            request_body,
+            stored_body_bytes,
+            model_override=routed_model_override,
+        )
     except LookupError as exc:
         model_name = str(exc).split(":", 1)[-1]
         return _build_error(
@@ -2420,40 +3208,41 @@ async def create_payment_required(
     if rate_limit_msg is not None:
         return _build_error(429, "daily_limit_reached", rate_limit_msg)
 
-    price_type = endpoint_config.get("price_type", "")
-    model_name = str(request_body.get("model", "_default"))
+    amount_sats = int(quote.estimated_sats)
+    amount_usd_micros = int(quote.estimated_usd_micros)
+    price_type = quote.price_type
+    model_name = quote.model_name
     endpoint_str = f"{api_name}:{normalized_path}"
 
     token = _resolve_token(request)
     auth_header = request.headers.get("authorization", "").strip()
     has_l402_auth = auth_header.startswith("L402 ")
+    token_account_id: Optional[str] = None
+    token_prepaid = False
 
-    # ── Prepaid token path (two-phase: estimate → proxy → settle) ──
     if token:
         if not topup_store.ready:
             return _build_error(503, "topup_unavailable", "Topup service is not configured")
+        try:
+            token_account_id = await topup_store.get_account_id_by_token(token)
+        except TopupInvalidToken:
+            return _build_error(401, "invalid_token", "Invalid API token")
+        except RuntimeError:
+            return _build_error(503, "topup_unavailable", "Topup service is not configured")
+
         try:
             await topup_store.debit_token_balance(
                 token=token,
                 amount_sats=amount_sats,
                 endpoint=endpoint_str,
+                amount_usd_micros=amount_usd_micros,
             )
-        except TopupInvalidToken:
-            return _build_error(401, "invalid_token", "Invalid API token")
-        except TopupInsufficientBalance as exc:
-            return _build_error(
-                402,
-                "insufficient_balance",
-                (
-                    f"Estimated cost is {exc.required_sats} sats, but token balance is "
-                    f"{exc.balance_sats} sats."
-                ),
-            )
-        except RuntimeError:
-            return _build_error(503, "topup_unavailable", "Topup service is not configured")
+            token_prepaid = True
+        except TopupInsufficientBalance:
+            pass
 
-        # For token-usage endpoints, use usage-aware proxy for post-settlement
-        if price_type == "token_usage":
+    if token_prepaid:
+        if quote.settlement_mode == "variable":
             response, usage_data = await _proxy_upstream_with_usage(
                 api_name=api_name,
                 normalized_path=normalized_path,
@@ -2462,37 +3251,47 @@ async def create_payment_required(
                 request_bytes=stored_body_bytes,
                 request_content_type=stored_content_type,
             )
-
-            # On upstream error, refund the full estimate
             if response.status_code >= 400:
-                bg = BackgroundTask(
-                    topup_store.credit_token_balance, token, amount_sats, endpoint_str
+                response.background = BackgroundTask(
+                    topup_store.credit_account_balance,
+                    token_account_id,
+                    amount_sats,
+                    endpoint_str,
+                    amount_usd_micros,
                 )
-                response.background = bg
                 return response
 
-            # For streaming responses, usage is captured via _usage_ref
             if isinstance(response, StreamingResponse) and hasattr(response, "_usage_ref"):
+                await _record_revenue(api_name, model_name, amount_sats, amount_usd=quote.estimated_usd)
                 usage_ref = response._usage_ref  # type: ignore[attr-defined]
-                # Schedule settlement after stream completes
+
                 async def _stream_settle() -> None:
-                    # usage_ref[0] is populated as the stream is consumed
                     await _settle_usage(
-                        token, amount_sats, usage_ref[0],
-                        model_name, price_type, endpoint_str,
+                        token_account_id,
+                        amount_sats,
+                        amount_usd_micros,
+                        usage_ref[0],
+                        model_name,
+                        price_type,
+                        endpoint_str,
                     )
+
                 response.background = BackgroundTask(_stream_settle)
                 return response
 
-            # Non-streaming: settle immediately in background
+            await _record_revenue(api_name, model_name, amount_sats, amount_usd=quote.estimated_usd)
             response.background = BackgroundTask(
-                _settle_usage, token, amount_sats, usage_data,
-                model_name, price_type, endpoint_str,
+                _settle_usage,
+                token_account_id,
+                amount_sats,
+                amount_usd_micros,
+                usage_data,
+                model_name,
+                price_type,
+                endpoint_str,
             )
             return response
 
-        # For deterministic pricing (images, TTS, video, embeddings, flat):
-        # no post-settlement needed, but refund on upstream error
         response = await _proxy_upstream(
             api_name=api_name,
             normalized_path=normalized_path,
@@ -2503,15 +3302,20 @@ async def create_payment_required(
         )
         if response.status_code >= 400:
             response.background = BackgroundTask(
-                topup_store.credit_token_balance, token, amount_sats, endpoint_str
+                topup_store.credit_account_balance,
+                token_account_id,
+                amount_sats,
+                endpoint_str,
+                amount_usd_micros,
             )
+        else:
+            await _record_revenue(api_name, model_name, amount_sats, amount_usd=quote.estimated_usd)
         return response
 
-    # ── L402 path (one-shot, no post-settlement) ──
     if has_l402_auth:
         try:
             macaroon_b64, preimage = _parse_l402_authorization(auth_header)
-            payment_hash, paid_amount_sats, _ = _verify_l402_macaroon(macaroon_b64)
+            payment_hash, paid_amount_sats, l402_account_id = _verify_l402_macaroon(macaroon_b64)
         except ValueError as exc:
             return _build_error(401, "invalid_l402", str(exc))
 
@@ -2526,10 +3330,8 @@ async def create_payment_required(
                 "invalid_l402",
                 "Preimage does not match macaroon payment_hash",
             )
-
         if used_hashes.is_used(payment_hash):
             return _build_error(400, "payment_already_used", "Payment hash already redeemed")
-
         if amount_sats > paid_amount_sats:
             return _build_error(
                 402,
@@ -2539,11 +3341,63 @@ async def create_payment_required(
                     f"{paid_amount_sats} sats."
                 ),
             )
-
         if not used_hashes.mark_used(payment_hash):
             return _build_error(400, "payment_already_used", "Payment hash already redeemed")
 
-        return await _proxy_upstream(
+        resolved_account_id = token_account_id or l402_account_id
+        if quote.settlement_mode == "variable":
+            response, usage_data = await _proxy_upstream_with_usage(
+                api_name=api_name,
+                normalized_path=normalized_path,
+                api_config=api_config,
+                endpoint_config=endpoint_config,
+                request_bytes=stored_body_bytes,
+                request_content_type=stored_content_type,
+            )
+            if response.status_code >= 400:
+                if resolved_account_id and topup_store.ready:
+                    response.background = BackgroundTask(
+                        topup_store.credit_account_balance,
+                        resolved_account_id,
+                        amount_sats,
+                        endpoint_str,
+                        amount_usd_micros,
+                    )
+                return response
+
+            if isinstance(response, StreamingResponse) and hasattr(response, "_usage_ref"):
+                await _record_revenue(api_name, model_name, amount_sats, amount_usd=quote.estimated_usd)
+                usage_ref = response._usage_ref  # type: ignore[attr-defined]
+
+                async def _stream_l402_settle() -> None:
+                    await _settle_usage(
+                        resolved_account_id,
+                        amount_sats,
+                        amount_usd_micros,
+                        usage_ref[0],
+                        model_name,
+                        price_type,
+                        endpoint_str,
+                    )
+
+                response.background = BackgroundTask(_stream_l402_settle)
+                return response
+
+            await _record_revenue(api_name, model_name, amount_sats, amount_usd=quote.estimated_usd)
+            response.background = BackgroundTask(
+                _settle_usage,
+                resolved_account_id,
+                amount_sats,
+                amount_usd_micros,
+                usage_data,
+                model_name,
+                price_type,
+                endpoint_str,
+            )
+            return response
+
+        await _record_revenue(api_name, model_name, amount_sats, amount_usd=quote.estimated_usd)
+        response = await _proxy_upstream(
             api_name=api_name,
             normalized_path=normalized_path,
             api_config=api_config,
@@ -2551,42 +3405,31 @@ async def create_payment_required(
             request_bytes=stored_body_bytes,
             request_content_type=stored_content_type,
         )
+        if response.status_code >= 400 and resolved_account_id and topup_store.ready:
+            response.background = BackgroundTask(
+                topup_store.credit_account_balance,
+                resolved_account_id,
+                amount_sats,
+                endpoint_str,
+                amount_usd_micros,
+            )
+        return response
 
-    # ── New invoice path (L402 flow, conservative estimate) ──
-    try:
-        created_invoice = await phoenix_client.create_invoice(
-            amount_sats=amount_sats,
-            description=f"{api_name}:{normalized_path}",
-        )
-    except PhoenixError as exc:
-        return _build_error(503, "phoenix_unavailable", str(exc))
+    challenge_account_id = token_account_id
+    new_token: Optional[str] = None
+    if challenge_account_id is None and topup_store.ready:
+        try:
+            challenge_account_id, new_token = await topup_store.create_account()
+        except Exception:
+            return _build_error(503, "topup_unavailable", "Cannot create account")
 
-    payment_hash = _canonical_hash(created_invoice.get("paymentHash", ""))
-    invoice = created_invoice.get("serialized", "")
-    if not payment_hash or not invoice:
-        return _build_error(503, "phoenix_unavailable", "Invalid invoice payload from phoenixd")
-
-    macaroon_b64 = _create_l402_macaroon(payment_hash, amount_sats)
-    expires_in = int(CONFIG.get("invoice_expiry", 600))
-    response = JSONResponse(
-        status_code=402,
-        content={
-            "status": "payment_required",
-            "invoice": invoice,
-            "payment_hash": payment_hash,
-            "amount_sats": amount_sats,
-            "expires_in": expires_in,
-        },
+    return await _api_402_challenge(
+        amount_sats=amount_sats,
+        endpoint_description=endpoint_str,
+        account_id=challenge_account_id,
+        new_token=new_token,
+        amount_usd_micros=amount_usd_micros,
     )
-    response.headers["WWW-Authenticate"] = (
-        f'L402 macaroon="{macaroon_b64}", invoice="{invoice}"'
-    )
-    response.headers["X-Lightning-Invoice"] = invoice
-    response.headers["X-Payment-Hash"] = payment_hash
-    response.headers["X-Price-Sats"] = str(amount_sats)
-    if topup_store.ready:
-        response.headers["X-Topup-URL"] = "/api/v1/topup"
-    return response
 
 
 @app.get("/sitemap.xml", include_in_schema=False)

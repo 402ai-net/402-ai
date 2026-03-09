@@ -50,6 +50,10 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 E2E_TEXT_FILE="${TMP_DIR}/e2e-invalid.txt"
 printf 'this is not a valid media payload for upstream APIs\n' > "$E2E_TEXT_FILE"
+E2E_AUDIO_FILE="${PWD}/tests/fixtures/sample.wav"
+E2E_IMAGE_FILE="${PWD}/tests/fixtures/image.png"
+[[ -f "$E2E_AUDIO_FILE" ]] || fail "Missing audio fixture: $E2E_AUDIO_FILE"
+[[ -f "$E2E_IMAGE_FILE" ]] || fail "Missing image fixture: $E2E_IMAGE_FILE"
 
 LAST_STATUS=""
 LAST_BODY_FILE=""
@@ -138,6 +142,12 @@ resolve_file_placeholder() {
   case "$raw_path" in
     "__E2E_TEXT_FILE__")
       printf '%s' "$E2E_TEXT_FILE"
+      ;;
+    "sample.wav")
+      printf '%s' "$E2E_AUDIO_FILE"
+      ;;
+    "image.png")
+      printf '%s' "$E2E_IMAGE_FILE"
       ;;
     *)
       printf '%s' "$raw_path"
@@ -405,6 +415,8 @@ if [[ -n "$FIRST_JSON_URL" ]]; then
 fi
 
 tested_count=0
+variable_l402_count=0
+valid_payload_count=0
 
 for meta in "${ENDPOINT_META[@]}"; do
   api_name="$(jq -r '.api_name' <<<"$meta")"
@@ -420,6 +432,7 @@ for meta in "${ENDPOINT_META[@]}"; do
   log "Testing ${api_name} ${endpoint_path} (${tested_count}/${#ENDPOINT_META[@]})"
 
   if [[ "$content_type" == "json" ]]; then
+    valid_body="$(jq -c '.example.body // {}' <<<"$meta")"
     required_field="$(jq -r '.example.e2e.required_field // empty' <<<"$meta")"
     if [[ -n "$required_field" ]]; then
       missing_body="$(jq -c --arg field "$required_field" '.example.body // {} | del(.[$field])' <<<"$meta")"
@@ -428,16 +441,25 @@ for meta in "${ENDPOINT_META[@]}"; do
       assert_error_code "missing_required_field"
     fi
 
-    invoice_request_body="$(jq -c '.example.e2e.invalid_body // .example.body // {}' <<<"$meta")"
+    invalid_body_present="$(jq -r 'if (.example.e2e | has("invalid_body")) then "1" else "0" end' <<<"$meta")"
+    if [[ "$invalid_body_present" == "1" ]]; then
+      invalid_body="$(jq -c '.example.e2e.invalid_body' <<<"$meta")"
+      post_json "$endpoint_url" "$invalid_body"
+      assert_status "400"
+      assert_error_code "model_not_supported"
+    fi
+
+    invoice_request_body="$valid_body"
     post_json "$endpoint_url" "$invoice_request_body"
   elif [[ "$content_type" == "multipart" ]]; then
-    invoice_request_fields="$(jq -c '.example.e2e.invalid_fields // .example.fields // {}' <<<"$meta")"
+    invoice_request_fields="$(jq -c '.example.fields // {}' <<<"$meta")"
     post_multipart_from_json_fields "$endpoint_url" "$invoice_request_fields"
   else
     fail "Unsupported example.content_type '${content_type}' for ${api_name}${endpoint_path}"
   fi
 
   assert_status "402"
+  valid_payload_count=$((valid_payload_count + 1))
 
   response_status="$(json_required '.status // empty' || true)"
   [[ "$response_status" == "payment_required" ]] || fail "Expected status=payment_required, got ${response_status}"
@@ -472,14 +494,18 @@ for meta in "${ENDPOINT_META[@]}"; do
 
   preimage="$(pay_invoice "$invoice")"
   l402_auth="L402 ${macaroon}:${preimage}"
+  settlement_mode="$(jq -r '.settlement_mode // "deterministic"' <<<"$meta")"
 
   if [[ "$content_type" == "json" ]]; then
     post_json_with_auth "$endpoint_url" "$invoice_request_body" "$l402_auth"
   else
     post_multipart_from_json_fields_with_auth "$endpoint_url" "$invoice_request_fields" "$l402_auth"
   fi
-  expected_authorized_status="$(jq -r '.example.e2e.authorized_status // .example.e2e.redeem_status // "4xx"' <<<"$meta")"
+  expected_authorized_status="$(jq -r '.example.e2e.authorized_status // .example.e2e.redeem_status // "200"' <<<"$meta")"
   assert_authorized_status "$expected_authorized_status"
+  if [[ "$settlement_mode" == "variable" ]]; then
+    variable_l402_count=$((variable_l402_count + 1))
+  fi
 
   if [[ "$expected_authorized_status" == "4xx" ]]; then
     upstream_message="$(extract_error_message)"
@@ -505,4 +531,4 @@ for meta in "${ENDPOINT_META[@]}"; do
   assert_error_code "payment_already_used"
 done
 
-log "All tests passed for ${tested_count} endpoint(s)"
+log "All tests passed for ${tested_count} endpoint(s); ${valid_payload_count} paid flows; ${variable_l402_count} variable-settlement L402 replays"

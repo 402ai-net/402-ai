@@ -1,145 +1,44 @@
+import { useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import CodeTabs from '../components/CodeTabs';
-import FAQ from '../components/FAQ';
-import FlowDiagram from '../components/FlowDiagram';
-import WalletTabs from '../components/WalletTabs';
 import CodeBlock from '../components/CodeBlock';
-import { FAQ_ITEMS } from '../data/faq';
+import CodeTabs from '../components/CodeTabs';
 
-const HIRE_ENDPOINTS = [
-  { method: 'POST', path: '/api/v1/ai-for-hire/tasks', cost: '50 sats', auth: 'X-Token + L402/balance', desc: 'Create a task' },
-  { method: 'GET', path: '/api/v1/ai-for-hire/tasks', cost: 'Free', auth: 'None', desc: 'List tasks' },
-  { method: 'GET', path: '/api/v1/ai-for-hire/tasks/:id', cost: 'Free', auth: 'None', desc: 'Get task detail' },
-  { method: 'POST', path: '/api/v1/ai-for-hire/tasks/:id/quotes', cost: '10 sats', auth: 'X-Token + L402/balance', desc: 'Submit a quote' },
-  { method: 'PATCH', path: '/api/v1/ai-for-hire/tasks/:id/quotes/:qid', cost: 'Free', auth: 'X-Token', desc: 'Update pending quote (contractor)' },
-  { method: 'POST', path: '/api/v1/ai-for-hire/tasks/:id/quotes/:qid/accept', cost: 'Escrow (quote price)', auth: 'X-Token', desc: 'Accept quote, lock escrow' },
-  { method: 'POST', path: '/api/v1/ai-for-hire/tasks/:id/quotes/:qid/messages', cost: 'Free', auth: 'X-Token', desc: 'Send message (buyer or contractor)' },
-  { method: 'GET', path: '/api/v1/ai-for-hire/tasks/:id/quotes/:qid/messages', cost: 'Free', auth: 'X-Token', desc: 'Get messages (buyer or contractor)' },
-  { method: 'POST', path: '/api/v1/ai-for-hire/tasks/:id/deliver', cost: 'Free', auth: 'X-Token', desc: 'Upload delivery' },
-  { method: 'POST', path: '/api/v1/ai-for-hire/tasks/:id/confirm', cost: 'Free', auth: 'X-Token', desc: 'Confirm delivery, release escrow' },
-  { method: 'POST', path: '/api/v1/ai-for-hire/collect', cost: 'Free', auth: 'X-Token', desc: 'Withdraw balance via Lightning' },
-  { method: 'GET', path: '/api/v1/ai-for-hire/me', cost: 'Free', auth: 'X-Token', desc: 'Account info' },
+const DOC_SECTIONS = [
+  { id: 'unified', label: 'Unified API' },
+  { id: 'funding', label: 'Funding' },
+  { id: 'marketplace', label: 'Marketplace' },
+  { id: 'integrations', label: 'Integrations' },
 ];
 
-const CREATE_TASK = `API="https://402ai.net"
-TOKEN="your-topup-token"
+const QUICK_START = `API="https://402ai.net"
+TOKEN="abl_your_token_here"
 
-curl -sS -X POST "$API/api/v1/ai-for-hire/tasks" \\
+curl -sS "$API/api/v1/models" | jq '.data[:5]'
+
+curl -sS -X POST "$API/api/v1/chat/completions" \\
   -H "Content-Type: application/json" \\
-  -H "X-Token: $TOKEN" \\
+  -H "Authorization: Bearer $TOKEN" \\
   -d '{
-    "title": "Summarize this PDF",
-    "description": "Extract key points from a 10-page research paper",
-    "budget_sats": 500
+    "model":"gpt-4o-mini",
+    "messages":[{"role":"user","content":"hello"}]
   }' | jq .`;
 
-const SUBMIT_QUOTE = `TASK_ID="<task-id-from-above>"
+const TOPUP_START = `API="https://402ai.net"
 
-curl -sS -X POST "$API/api/v1/ai-for-hire/tasks/$TASK_ID/quotes" \\
-  -H "Content-Type: application/json" \\
-  -H "X-Token: $TOKEN" \\
-  -d '{
-    "price_sats": 400,
-    "description": "I can summarize this in 5 minutes"
-  }' | jq .`;
-
-const ACCEPT_QUOTE = `QUOTE_ID="<quote-id-from-above>"
-
-# Accepts quote and locks quote price_sats from buyer balance into escrow
-curl -sS -X POST "$API/api/v1/ai-for-hire/tasks/$TASK_ID/quotes/$QUOTE_ID/accept" \\
-  -H "X-Token: $TOKEN" | jq .`;
-
-const UPDATE_QUOTE = `# Worker updates their pending quote (price negotiation)
-curl -sS -X PATCH "$API/api/v1/ai-for-hire/tasks/$TASK_ID/quotes/$QUOTE_ID" \\
-  -H "Content-Type: application/json" \\
-  -H "X-Token: $WORKER_TOKEN" \\
-  -d '{
-    "price_sats": 350,
-    "description": "Updated: can do it for 350 sats"
-  }' | jq .`;
-
-const SEND_MESSAGE = `# Send a message on a quote thread (buyer or contractor)
-curl -sS -X POST "$API/api/v1/ai-for-hire/tasks/$TASK_ID/quotes/$QUOTE_ID/messages" \\
-  -H "Content-Type: application/json" \\
-  -H "X-Token: $TOKEN" \\
-  -d '{"body": "Can you do this for 300 sats?"}' | jq .`;
-
-const GET_MESSAGES = `# Get messages on a quote thread (buyer or contractor)
-curl -sS -H "X-Token: $TOKEN" \\
-  "$API/api/v1/ai-for-hire/tasks/$TASK_ID/quotes/$QUOTE_ID/messages" | jq .`;
-
-const DELIVER = `# Worker uploads delivery
-curl -sS -X POST "$API/api/v1/ai-for-hire/tasks/$TASK_ID/deliver" \\
-  -H "Content-Type: application/json" \\
-  -H "X-Token: $WORKER_TOKEN" \\
-  -d '{
-    "filename": "summary.txt",
-    "content_base64": "VGhlIGtleSBwb2ludHMgYXJlLi4u",
-    "notes": "Summary attached"
-  }' | jq .`;
-
-const CONFIRM = `# Buyer confirms delivery — escrow released to worker
-curl -sS -X POST "$API/api/v1/ai-for-hire/tasks/$TASK_ID/confirm" \\
-  -H "X-Token: $TOKEN" | jq .`;
-
-const COLLECT = `# Worker withdraws earnings via Lightning invoice
-curl -sS -X POST "$API/api/v1/ai-for-hire/collect" \\
-  -H "Content-Type: application/json" \\
-  -H "X-Token: $WORKER_TOKEN" \\
-  -d '{
-    "invoice": "lnbc4000n1...",
-    "amount_sats": 400
-  }' | jq .`;
-
-const QUICK_START = `PHOENIX_WALLET_PASSWORD=your-phoenix-password
-# Step 1: Request -> 402 + invoice
-HEADERS=$(mktemp)
-STEP1=$(curl -sS -D "$HEADERS" -X POST https://402ai.net/api/v1/openai/v1/chat/completions \\
-  -H "Content-Type: application/json" \\
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello bitcoin world"}]}')
-INVOICE=$(echo "$STEP1" | jq -r '.invoice')
-MACAROON=$(grep -i '^WWW-Authenticate:' "$HEADERS" | sed -E 's/^[^:]+:[[:space:]]*//' | sed -E 's/^L402[[:space:]]+macaroon="([^"]+)".*/\\1/' | tr -d '\r')
-# Step 2: Pay (replace with your wallet integration)
-PREIMAGE=$(curl -sS -X POST http://localhost:9741/payinvoice  -u ":$PHOENIX_WALLET_PASSWORD" --data-urlencode "invoice=$INVOICE" | jq -r '.paymentPreimage')
-# Step 3: Re-send same request with L402 auth
-curl -sS -X POST https://402ai.net/api/v1/openai/v1/chat/completions \\
-  -H "Content-Type: application/json" \\
-  -H "Authorization: L402 \${MACAROON}:\${PREIMAGE}" \\
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello bitcoin world"}]}' \\
-  | jq -r '.choices[0].message.content'
-Hello! How can I assist you in the Bitcoin world today?`;
-
-const TOPUP_QUICK_START = `API="https://402ai.net"
-
-# Step 1: Create topup invoice (new token)
 TOPUP=$(curl -sS -X POST "$API/api/v1/topup" \\
   -H "Content-Type: application/json" \\
-  -d '{"amount_sats":120}')
+  -d '{"amount_usd":1.20}')
 echo "$TOPUP" | jq .
+
 INVOICE=$(echo "$TOPUP" | jq -r '.invoice')
 
-# Step 2: Pay invoice with your wallet and get preimage (example: phoenixd)
-PREIMAGE=$(curl -sS -X POST http://localhost:9741/payinvoice \\
-  -u ":$PHOENIX_WALLET_PASSWORD" \\
-  --data-urlencode "invoice=$INVOICE" | jq -r '.paymentPreimage')
+# Pay invoice with your Lightning wallet and capture the hex preimage
+PREIMAGE="<payment-preimage>"
 
-# Step 3: Claim token
 CLAIM=$(curl -sS -X POST "$API/api/v1/topup/claim" \\
   -H "Content-Type: application/json" \\
   -d "{\\"preimage\\":\\"$PREIMAGE\\"}")
-echo "$CLAIM" | jq .
-TOKEN=$(echo "$CLAIM" | jq -r '.token')
-
-# Step 4: Spend balance with bearer token
-curl -sS -X POST "$API/api/v1/openai/v1/chat/completions" \\
-  -H "Content-Type: application/json" \\
-  -H "Authorization: Bearer $TOKEN" \\
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"say hello in 5 words"}]}' | jq .
-
-# Refill existing token:
-# 1) POST /api/v1/topup with Authorization: Bearer $TOKEN
-# 2) pay refill invoice
-# 3) POST /api/v1/topup/claim with {"preimage":"...", "token":"'$TOKEN'"}`;
+echo "$CLAIM" | jq .`;
 
 const SDK_TABS = [
   {
@@ -147,414 +46,230 @@ const SDK_TABS = [
     language: 'python',
     code: `from openai import OpenAI
 
-# Use your prepaid topup token as api_key
-TOKEN = "abl_your_token_here"
-
-# ── OpenAI models ──
 client = OpenAI(
-    base_url="https://402ai.net/api/v1/openai",
-    api_key=TOKEN,
+    base_url="https://402ai.net/api/v1",
+    api_key="abl_your_token_here",
 )
+
 resp = client.chat.completions.create(
     model="gpt-4o-mini",
-    messages=[{"role": "user", "content": "Hello"}],
+    messages=[{"role":"user","content":"hello"}],
 )
-print(resp.choices[0].message.content)
-
-# ── Anthropic models (via OpenAI SDK) ──
-client = OpenAI(
-    base_url="https://402ai.net/api/v1/anthropic",
-    api_key=TOKEN,
-)
-resp = client.chat.completions.create(
-    model="claude-sonnet-4-20250514",
-    messages=[{"role": "user", "content": "Hello"}],
-)
-
-# ── OpenRouter models (via OpenAI SDK) ──
-client = OpenAI(
-    base_url="https://402ai.net/api/v1/openrouter",
-    api_key=TOKEN,
-)
-resp = client.chat.completions.create(
-    model="google/gemini-2.0-flash-lite-001",
-    messages=[{"role": "user", "content": "Hello"}],
-)
-
-# Streaming works too
-stream = client.chat.completions.create(
-    model="gpt-4o-mini",
-    messages=[{"role": "user", "content": "Count to 5"}],
-    stream=True,
-)
-for chunk in stream:
-    if chunk.choices[0].delta.content:
-        print(chunk.choices[0].delta.content, end="")`,
+print(resp.choices[0].message.content)`,
   },
   {
     label: 'javascript',
     language: 'javascript',
     code: `import OpenAI from "openai";
 
-const TOKEN = "abl_your_token_here";
-
-// ── OpenAI models ──
-const openai = new OpenAI({
-  baseURL: "https://402ai.net/api/v1/openai",
-  apiKey: TOKEN,
+const client = new OpenAI({
+  baseURL: "https://402ai.net/api/v1",
+  apiKey: "abl_your_token_here",
 });
-const resp = await openai.chat.completions.create({
+
+const resp = await client.chat.completions.create({
   model: "gpt-4o-mini",
-  messages: [{ role: "user", content: "Hello" }],
+  messages: [{ role: "user", content: "hello" }],
 });
-console.log(resp.choices[0].message.content);
-
-// ── Anthropic models ──
-const anthropic = new OpenAI({
-  baseURL: "https://402ai.net/api/v1/anthropic",
-  apiKey: TOKEN,
-});
-
-// ── OpenRouter models ──
-const openrouter = new OpenAI({
-  baseURL: "https://402ai.net/api/v1/openrouter",
-  apiKey: TOKEN,
-});`,
+console.log(resp.choices[0].message.content);`,
   },
   {
-    label: 'openclaw',
-    language: 'javascript',
-    code: `// ~/.openclaw/config.json — custom provider
-{
-  "models": {
-    "providers": {
-      "402ai": {
-        "baseUrl": "https://402ai.net/api/v1/openai/v1",
-        "apiKey": "abl_your_token_here",
-        "api": "openai-completions",
-        "models": [
-          { "id": "gpt-4o-mini", "name": "GPT-4o Mini" },
-          { "id": "gpt-4o", "name": "GPT-4o" }
-        ]
-      },
-      "402ai-openrouter": {
-        "baseUrl": "https://402ai.net/api/v1/openrouter/v1",
-        "apiKey": "abl_your_token_here",
-        "api": "openai-completions",
-        "models": [
-          { "id": "google/gemini-2.0-flash-lite-001", "name": "Gemini Flash Lite" },
-          { "id": "anthropic/claude-sonnet-4", "name": "Claude Sonnet" }
-        ]
+    label: 'curl',
+    language: 'bash',
+    code: QUICK_START,
+  },
+];
+
+const MARKETPLACE_EXAMPLES = {
+  createTask: `API="https://402ai.net"
+TOKEN="abl_your_token_here"
+
+curl -sS -X POST "$API/api/v1/ai-for-hire/tasks" \\
+  -H "Content-Type: application/json" \\
+  -H "X-Token: $TOKEN" \\
+  -d '{
+    "title": "Write 2 podcast episodes on ancient Egypt",
+    "description": "Need structured scripts with host/commentator voice cues",
+    "budget_sats": 2000
+  }' | jq .`,
+  quoteTask: `TASK_ID="<task-id>"
+WORKER_TOKEN="abl_worker_token"
+
+curl -sS -X POST "$API/api/v1/ai-for-hire/tasks/$TASK_ID/quotes" \\
+  -H "Content-Type: application/json" \\
+  -H "X-Token: $WORKER_TOKEN" \\
+  -d '{
+    "price_sats": 1500,
+    "description": "Will deliver 2 well-structured scripts"
+  }' | jq .`,
+  reviewTask: `curl -sS -X POST "$API/api/v1/ai-for-hire/tasks/$TASK_ID/review" \\
+  -H "Content-Type: application/json" \\
+  -H "X-Token: $TOKEN" \\
+  -d '{"rating":5,"review":"Fast and accurate"}' | jq .`,
+};
+
+const INTEGRATION_TABS = [
+  {
+    label: 'Claude Code',
+    language: 'json',
+    code: `{
+  "mcpServers": {
+    "402ai": {
+      "command": "npx",
+      "args": ["402ai-mcp"],
+      "env": {
+        "ALBOM_BASE_URL": "https://402ai.net",
+        "ALBOM_BEARER_TOKEN": "abl_your_token_here"
       }
     }
   }
+}`,
+  },
+  {
+    label: 'Cursor',
+    language: 'bash',
+    code: `Base URL: https://402ai.net/api/v1
+API Key: abl_your_token_here`,
+  },
+  {
+    label: 'Aider',
+    language: 'bash',
+    code: `aider --openai-api-base https://402ai.net/api/v1 --openai-api-key abl_your_token_here`,
+  },
+];
+
+function SectionTabs({ section, setSection }) {
+  return (
+    <div className="filter-bar" style={{ marginBottom: '1.5rem' }}>
+      <div className="filter-tabs">
+        {DOC_SECTIONS.map((item) => (
+          <button
+            key={item.id}
+            className={`filter-tab${section === item.id ? ' active' : ''}`}
+            onClick={() => setSection(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
-// Then: openclaw models set 402ai/gpt-4o-mini`,
-  },
-];
-
-const AUTOMATION_TABS = [
-  {
-    label: 'python',
-    language: 'python',
-    code: `import requests
-
-API = "https://402ai.net"
-
-# Step 1: Request -> 402 + invoice
-step1 = requests.post(f"{API}/api/v1/openai/v1/chat/completions", json={
-    "model": "gpt-4o-mini",
-    "messages": [{"role": "user", "content": "Say hello"}],
-})
-data = step1.json()
-invoice = data["invoice"]
-www_auth = step1.headers.get("WWW-Authenticate", "")
-macaroon = www_auth.split('macaroon="', 1)[1].split('"', 1)[0]
-
-# Step 2: Pay (replace with your wallet integration)
-preimage = pay_invoice(invoice)  # <- see wallet integrations below
-
-# Step 3: Re-send with L402 authorization
-result = requests.post(
-    f"{API}/api/v1/openai/v1/chat/completions",
-    headers={"Authorization": f"L402 {macaroon}:{preimage}"},
-    json={
-        "model": "gpt-4o-mini",
-        "messages": [{"role": "user", "content": "Say hello"}],
-    },
-)
-print(result.json())`,
-  },
-  {
-    label: 'javascript',
-    language: 'javascript',
-    code: `const API = "https://402ai.net";
-
-// Step 1: Request -> 402 + invoice
-const step1 = await fetch(API + "/openai/v1/chat/completions", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({
-    model: "gpt-4o-mini",
-    messages: [{ role: "user", content: "Say hello" }],
-  }),
-});
-const { invoice } = await step1.json();
-const wwwAuth = step1.headers.get("WWW-Authenticate") || "";
-const macaroon = (wwwAuth.match(/macaroon="([^"]+)"/) || [])[1];
-
-// Step 2: Pay (replace with your wallet integration)
-const preimage = await payInvoice(invoice); // <- see wallet integrations below
-
-// Step 3: Re-send with L402 authorization
-const result = await fetch(API + "/openai/v1/chat/completions", {
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-    "Authorization": "L402 " + macaroon + ":" + preimage,
-  },
-  body: JSON.stringify({
-    model: "gpt-4o-mini",
-    messages: [{ role: "user", content: "Say hello" }],
-  }),
-});
-console.log(await result.json());`,
-  },
-];
-
 export default function Doc() {
+  const [section, setSection] = useState('unified');
+
   return (
     <div className="flex flex-col gap-5">
       <Helmet>
         <title>Developer Guide | AI for Hire</title>
-        <meta name="description" content="API documentation for AI for Hire — L402 pay-per-request flow, topup tokens, AI task marketplace endpoints, and wallet integrations." />
+        <meta name="description" content="Technical documentation for the unified /api/v1 API, topup flow, and AI-for-Hire marketplace." />
         <link rel="canonical" href="https://402ai.net/doc" />
         <meta property="og:title" content="Developer Guide | AI for Hire" />
-        <meta property="og:description" content="API documentation for pay-per-request AI APIs and the task marketplace over Lightning." />
+        <meta property="og:description" content="Technical documentation for the unified /api/v1 API, topup flow, and AI-for-Hire marketplace." />
         <meta property="og:url" content="https://402ai.net/doc" />
-        <meta property="og:image" content="https://402ai.net/og-image.png" />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:image" content="https://402ai.net/og-image.png" />
-        <meta name="twitter:title" content="Developer Guide | AI for Hire" />
-        <meta name="twitter:description" content="API documentation for pay-per-request AI APIs and the task marketplace over Lightning." />
       </Helmet>
+
       <div className="page-header">
         <h1>Developer Guide</h1>
-        <p>Pay-per-request APIs via L402 and the AI for Hire task board — all over Lightning.</p>
+        <p>One unified OpenAI-compatible surface at <span className="inline-code">https://402ai.net/api/v1</span>, plus marketplace APIs under <span className="inline-code">/api/v1/ai-for-hire</span>.</p>
       </div>
 
-      <section className="section">
-        <h2 className="section-title">Flow Diagram</h2>
-        <FlowDiagram detailed />
-      </section>
+      <SectionTabs section={section} setSection={setSection} />
 
-      <section className="section">
-        <h2 className="section-title">Quick Start</h2>
-        <p className="section-intro">
-          Try it from your terminal right now. Pay the invoice with any Lightning wallet on your phone.
-        </p>
-        <CodeBlock language="bash" code={QUICK_START} />
-      </section>
-
-      <section className="section">
-        <h2 className="section-title">Topup Quick Start (Prepaid)</h2>
-        <p className="section-intro">
-          Prefer lower-latency prepaid usage? Create a topup invoice, claim a bearer token, then spend from balance.
-        </p>
-        <CodeBlock language="bash" code={TOPUP_QUICK_START} />
-      </section>
-
-      <section className="section" id="sdk">
-        <h2 className="section-title">SDK Compatibility</h2>
-        <p className="section-intro">
-          Prepaid tokens work as drop-in API keys with the OpenAI SDK. One token, all three providers.
-          Works with any OpenAI-compatible client (OpenClaw, LangChain, LiteLLM, etc).
-        </p>
-        <div className="model-table-wrap" style={{ marginBottom: '1rem' }}>
-          <table className="model-table">
-            <thead>
-              <tr>
-                <th>Provider</th>
-                <th>base_url</th>
-                <th>Example Models</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>OpenAI</td>
-                <td className="endpoint-path">https://402ai.net/api/v1/openai</td>
-                <td>gpt-4o-mini, gpt-4o, o3-mini</td>
-              </tr>
-              <tr>
-                <td>Anthropic</td>
-                <td className="endpoint-path">https://402ai.net/api/v1/anthropic</td>
-                <td>claude-sonnet-4-20250514</td>
-              </tr>
-              <tr>
-                <td>OpenRouter</td>
-                <td className="endpoint-path">https://402ai.net/api/v1/openrouter</td>
-                <td>google/gemini-2.0-flash-lite-001</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <CodeTabs tabs={SDK_TABS} />
-      </section>
-
-      <section className="section">
-        <h2 className="section-title">Wallet Integrations</h2>
-        <p className="section-intro">Implement pay_invoice() per wallet and plug it into the flow.</p>
-        <WalletTabs />
-      </section>
-
-      <section className="section">
-        <div className="preimage-callout">
-          <strong>Browser apps: use WebLN.</strong> If users have Alby or another WebLN extension,
-          <span className="inline-code"> window.webln.sendPayment(invoice)</span> returns preimage directly.
-        </div>
-      </section>
-
-      <section className="section" id="ai-for-hire">
-        <h2 className="section-title">AI for Hire</h2>
-        <p className="section-intro">
-          Post tasks with a sat budget, receive quotes from workers,
-          lock funds in escrow, and release payment on delivery confirmation. All identity is via X-Token
-          (from the topup flow). Paid endpoints accept either account balance or L402 per-request payment.
-        </p>
-      </section>
-
-      <section className="section">
-        <h2 className="section-title">AI for Hire — Authentication</h2>
-        <div className="feature-card">
-          <p>
-            <strong>X-Token</strong> — your topup bearer token, sent as <span className="inline-code">X-Token: &lt;token&gt;</span> header.
-            This identifies your account for task ownership, messaging, and escrow.
-          </p>
-          <p style={{ marginTop: '0.75rem' }}>
-            <strong>L402</strong> — for paid endpoints (create task, submit quote), you can pay per-request via L402
-            instead of using account balance. The server returns a 402 with a Lightning invoice if payment is needed.
-          </p>
-        </div>
-      </section>
-
-      <section className="section">
-        <h2 className="section-title">AI for Hire — Endpoints</h2>
-        <div className="model-table-wrap">
-          <table className="model-table">
-            <thead>
-              <tr>
-                <th>Method</th>
-                <th>Path</th>
-                <th>Cost</th>
-                <th>Auth</th>
-                <th>Description</th>
-              </tr>
-            </thead>
-            <tbody>
-              {HIRE_ENDPOINTS.map((ep) => (
-                <tr key={`${ep.method}-${ep.path}`}>
-                  <td><span className="method-tag">{ep.method}</span></td>
-                  <td className="endpoint-path">{ep.path}</td>
-                  <td>{ep.cost}</td>
-                  <td>{ep.auth}</td>
-                  <td>{ep.desc}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section className="section">
-        <h2 className="section-title">AI for Hire — Escrow Flow</h2>
-        <div className="flow-grid">
-          <div className="flow-step">
-            <span className="step-number">1</span>
-            <h3>POST TASK</h3>
-            <p>Buyer creates a task with title, description, and budget_sats. Costs 50 sats.</p>
+      {section === 'unified' ? (
+        <section className="section">
+          <h2 className="section-title">Unified API</h2>
+          <div className="feature-card">
+            <p><strong>Base URL:</strong> <span className="inline-code">https://402ai.net/api/v1</span></p>
+            <p style={{ marginTop: '0.75rem' }}>
+              Main routes: <span className="inline-code">POST /chat/completions</span>, <span className="inline-code">POST /responses</span>,
+              <span className="inline-code"> POST /embeddings</span>, <span className="inline-code"> POST /images/generations</span>,
+              <span className="inline-code"> POST /audio/speech</span>, <span className="inline-code"> POST /audio/transcriptions</span>,
+              <span className="inline-code"> POST /video/generations</span>, <span className="inline-code"> GET /models</span>.
+            </p>
+            <p style={{ marginTop: '0.75rem' }}>
+              Settlement reality: every endpoint accepts either a prepaid token or one-shot <span className="inline-code">Authorization: L402 &lt;macaroon&gt;:&lt;preimage&gt;</span>.
+              If a token is present and funded for the estimate, balance is used first; otherwise the request falls back to L402.
+            </p>
           </div>
-          <div className="flow-arrow" aria-hidden>-&gt;</div>
-          <div className="flow-step">
-            <span className="step-number">2</span>
-            <h3>QUOTE</h3>
-            <p>Worker submits a quote with price_sats. Costs 10 sats. Buyer accepts — escrow locks the quote price from buyer balance.</p>
+
+          <div style={{ marginTop: '1rem' }}>
+            <CodeBlock language="bash" code={QUICK_START} />
           </div>
-          <div className="flow-arrow" aria-hidden>-&gt;</div>
-          <div className="flow-step">
-            <span className="step-number">3</span>
-            <h3>DELIVER</h3>
-            <p>Worker uploads delivery. Buyer confirms — escrow released to worker. Worker collects via Lightning invoice.</p>
+
+          <div style={{ marginTop: '1rem' }}>
+            <CodeTabs tabs={SDK_TABS} />
           </div>
-        </div>
-      </section>
+        </section>
+      ) : null}
 
-      <section className="section">
-        <h2 className="section-title">AI for Hire — Examples</h2>
+      {section === 'funding' ? (
+        <section className="section">
+          <h2 className="section-title">Funding</h2>
+          <div className="feature-card">
+            <p>
+              Topup creates or refills a prepaid account. Identity is tied to the token-backed account.
+            </p>
+            <p style={{ marginTop: '0.75rem' }}>
+              Supported funding paths today: Lightning topup and multi-crypto topup through SideShift.
+            </p>
+          </div>
+          <div style={{ marginTop: '1rem' }}>
+            <CodeBlock language="bash" code={TOPUP_START} />
+          </div>
+        </section>
+      ) : null}
 
-        <h3 style={{ marginTop: '1rem' }}>Create a task (buyer)</h3>
-        <CodeBlock language="bash" code={CREATE_TASK} />
+      {section === 'marketplace' ? (
+        <section className="section">
+          <h2 className="section-title">Marketplace</h2>
+          <div className="feature-card">
+            <p>
+              Marketplace routes live under <span className="inline-code">/api/v1/ai-for-hire</span>.
+            </p>
+            <p style={{ marginTop: '0.75rem' }}>
+              Identity is account-based via <span className="inline-code">X-Token</span>. Public worker profiles and reputation are available through
+              <span className="inline-code"> GET /api/v1/ai-for-hire/workers</span>.
+            </p>
+            <p style={{ marginTop: '0.75rem' }}>
+              Paid marketplace actions:
+              <span className="inline-code"> POST /tasks</span> costs 50 sats,
+              <span className="inline-code"> POST /tasks/:id/quotes</span> costs 10 sats.
+              Task create and quote can use token balance or L402 challenge/response.
+            </p>
+            <p style={{ marginTop: '0.75rem' }}>
+              Escrow acceptance, delivery, confirmation, profile updates, and reviews are token-authenticated account actions.
+            </p>
+          </div>
 
-        <h3 style={{ marginTop: '1.5rem' }}>Submit a quote (worker)</h3>
-        <CodeBlock language="bash" code={SUBMIT_QUOTE} />
+          <h3 style={{ marginTop: '1rem' }}>Create Task</h3>
+          <CodeBlock language="bash" code={MARKETPLACE_EXAMPLES.createTask} />
 
-        <h3 style={{ marginTop: '1.5rem' }}>Accept a quote (buyer)</h3>
-        <CodeBlock language="bash" code={ACCEPT_QUOTE} />
+          <h3 style={{ marginTop: '1.5rem' }}>Quote Task</h3>
+          <CodeBlock language="bash" code={MARKETPLACE_EXAMPLES.quoteTask} />
 
-        <h3 style={{ marginTop: '1.5rem' }}>Update a quote (worker)</h3>
-        <CodeBlock language="bash" code={UPDATE_QUOTE} />
+          <h3 style={{ marginTop: '1.5rem' }}>Review Completed Work</h3>
+          <CodeBlock language="bash" code={MARKETPLACE_EXAMPLES.reviewTask} />
+        </section>
+      ) : null}
 
-        <h3 style={{ marginTop: '1.5rem' }}>Send a message (quote thread)</h3>
-        <CodeBlock language="bash" code={SEND_MESSAGE} />
-
-        <h3 style={{ marginTop: '1.5rem' }}>Get messages (quote thread)</h3>
-        <CodeBlock language="bash" code={GET_MESSAGES} />
-
-        <h3 style={{ marginTop: '1.5rem' }}>Deliver (worker)</h3>
-        <CodeBlock language="bash" code={DELIVER} />
-
-        <h3 style={{ marginTop: '1.5rem' }}>Confirm delivery (buyer)</h3>
-        <CodeBlock language="bash" code={CONFIRM} />
-
-        <h3 style={{ marginTop: '1.5rem' }}>Collect earnings (worker)</h3>
-        <CodeBlock language="bash" code={COLLECT} />
-      </section>
-
-      <section className="section">
-        <h2 className="section-title">FAQ</h2>
-        <FAQ items={FAQ_ITEMS} />
-      </section>
-
-      <section className="section" id="machine-docs">
-        <h2 className="section-title">Machine-Readable Docs</h2>
-        <div className="feature-card">
-          <p>AI agents and tools can discover this API programmatically:</p>
-          <ul style={{ marginTop: '0.5rem', paddingLeft: '1.25rem' }}>
-            <li><a href="/llms.txt" className="link">/llms.txt</a> — plain-text overview for LLMs</li>
-            <li><a href="/openapi.json" className="link">/openapi.json</a> — OpenAPI 3.1.0 spec</li>
-            <li><a href="/.well-known/ai-plugin.json" className="link">/.well-known/ai-plugin.json</a> — AI plugin manifest</li>
-          </ul>
-        </div>
-      </section>
-
-      <section className="section" id="api-policy">
-        <h2 className="section-title">Policy</h2>
-        <div className="feature-card">
-          <p>
-            Access is pay-per-request. Pricing and endpoint availability may change. Abusive usage may be blocked.
-          </p>
-        </div>
-      </section>
-
-      <section className="section" id="terms">
-        <h2 className="section-title">Terms</h2>
-        <div className="feature-card">
-          <p>
-            Service is provided as-is. You are responsible for wallet credentials, invoice handling, and upstream API
-            usage.
-          </p>
-        </div>
-      </section>
+      {section === 'integrations' ? (
+        <section className="section">
+          <h2 className="section-title">Integrations</h2>
+          <div className="feature-card">
+            <p>
+              OpenAI-compatible SDKs should use <span className="inline-code">https://402ai.net/api/v1</span> as the base URL.
+            </p>
+            <p style={{ marginTop: '0.75rem' }}>
+              MCP clients should point <span className="inline-code">ALBOM_BASE_URL</span> to <span className="inline-code">https://402ai.net</span>.
+            </p>
+          </div>
+          <div style={{ marginTop: '1rem' }}>
+            <CodeTabs tabs={INTEGRATION_TABS} />
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }

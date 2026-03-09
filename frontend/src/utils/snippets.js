@@ -2,15 +2,18 @@ function escapeForSingleQuotedShell(value) {
   return String(value).replace(/'/g, "'\"'\"'");
 }
 
-function routeFor(apiName, endpointPath) {
+function routeFor(endpointPath) {
   const path = endpointPath || '';
   if (!path) {
-    return `/api/v1/${apiName}`;
+    return '/api/v1';
+  }
+  if (path.startsWith('/v1/')) {
+    return `/api${path}`;
   }
   if (path.startsWith('/')) {
-    return `/api/v1/${apiName}${path}`;
+    return path;
   }
-  return `/api/v1/${apiName}/${path}`;
+  return `/api/v1/${path}`;
 }
 
 function toPythonLiteral(value, indent = 0) {
@@ -106,76 +109,40 @@ function generateJsonSnippets(route, example) {
 
   return {
     curl: `API="https://402ai.net"
+TOKEN="abl_your_token_here"
 REQUEST='${compactSafe}'
 
-HEADERS=$(mktemp)
-STEP1=$(curl -s -D "$HEADERS" -X POST "$API${route}" \\
-  -H "Content-Type: application/json" \\
-  -d "$REQUEST")
-
-INVOICE=$(echo "$STEP1" | jq -r '.invoice')
-MACAROON=$(grep -i '^WWW-Authenticate:' "$HEADERS" | sed -E 's/^[^:]+:[[:space:]]*//' | sed -E 's/^L402[[:space:]]+macaroon="([^"]+)".*/\\1/' | tr -d '\\r')
-echo "Pay this invoice with your wallet:"
-echo "$INVOICE"
-
-read -r -p "Preimage: " PREIMAGE
 curl -s -X POST "$API${route}" \\
   -H "Content-Type: application/json" \\
-  -H "Authorization: L402 \${MACAROON}:\${PREIMAGE}" \\
+  -H "Authorization: Bearer $TOKEN" \\
   -d "$REQUEST" | jq .`,
 
     python: `import requests
 
 API = "https://402ai.net"
+TOKEN = "abl_your_token_here"
 payload = ${pythonPayload}
 
-# Step 1: Send request -> get 402 + invoice
-step1 = requests.post(f"{API}${route}", json=payload)
-invoice = step1.json()["invoice"]
-www_auth = step1.headers.get("WWW-Authenticate", "")
-macaroon = www_auth.split('macaroon="', 1)[1].split('"', 1)[0]
-print("Pay this invoice with your wallet:")
-print(invoice)
-
-# Step 2: Pay with your wallet, paste preimage
-preimage = input("Preimage: ").strip()
-
-# Step 3: Re-send same request with L402 auth
-result = requests.post(
+resp = requests.post(
     f"{API}${route}",
-    headers={"Authorization": f"L402 {macaroon}:{preimage}"},
+    headers={"Authorization": f"Bearer {TOKEN}"},
     json=payload,
 )
-print(result.json())`,
+print(resp.json())`,
 
     javascript: `const API = "https://402ai.net";
+const TOKEN = "abl_your_token_here";
 const payload = ${prettyJson};
 
-// Step 1: Send request -> get 402 + invoice
-const step1 = await fetch(\`${'${API}'}${route}\`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(payload),
-});
-
-const { invoice } = await step1.json();
-const wwwAuth = step1.headers.get("WWW-Authenticate") || "";
-const macaroon = (wwwAuth.match(/macaroon="([^"]+)"/) || [])[1];
-console.log("Pay this invoice with your wallet:", invoice);
-
-// Step 2: Pay with your wallet, get preimage
-const preimage = prompt("Preimage:");
-
-// Step 3: Re-send same request with L402 auth
-const result = await fetch(\`${'${API}'}${route}\`, {
+const resp = await fetch(\`${'${API}'}${route}\`, {
   method: "POST",
   headers: {
     "Content-Type": "application/json",
-    "Authorization": "L402 " + macaroon + ":" + preimage,
+    "Authorization": "Bearer " + TOKEN,
   },
   body: JSON.stringify(payload),
 });
-console.log(await result.json());`,
+console.log(await resp.json());`,
   };
 }
 
@@ -199,87 +166,45 @@ function generateMultipartSnippets(route, example) {
 
   return {
     curl: `API="https://402ai.net"
+TOKEN="abl_your_token_here"
 
-HEADERS=$(mktemp)
-STEP1=$(curl -s -D "$HEADERS" -X POST "$API${route}" \\
-  ${curlFields})
-
-INVOICE=$(echo "$STEP1" | jq -r '.invoice')
-MACAROON=$(grep -i '^WWW-Authenticate:' "$HEADERS" | sed -E 's/^[^:]+:[[:space:]]*//' | sed -E 's/^L402[[:space:]]+macaroon="([^"]+)".*/\\1/' | tr -d '\\r')
-echo "Pay this invoice with your wallet:"
-echo "$INVOICE"
-
-read -r -p "Preimage: " PREIMAGE
 curl -s -X POST "$API${route}" \\
-  -H "Authorization: L402 \${MACAROON}:\${PREIMAGE}" \\
+  -H "Authorization: Bearer $TOKEN" \\
   ${curlFields} | jq .`,
 
     python: `import requests
 
 API = "https://402ai.net"
+TOKEN = "abl_your_token_here"
 
-# Step 1: Send request -> get 402 + invoice
-with open("${fileName}", "rb") as upload_file:
-    step1 = requests.post(
-        f"{API}${route}",
-        data=${dataObject},
-        files={"${fileField}": upload_file},
-    )
-
-invoice = step1.json()["invoice"]
-www_auth = step1.headers.get("WWW-Authenticate", "")
-macaroon = www_auth.split('macaroon="', 1)[1].split('"', 1)[0]
-print("Pay this invoice with your wallet:")
-print(invoice)
-
-# Step 2: Pay with your wallet, paste preimage
-preimage = input("Preimage: ").strip()
-
-# Step 3: Re-send same request with L402 auth
 with open("${fileName}", "rb") as upload_file:
     result = requests.post(
         f"{API}${route}",
         data=${dataObject},
         files={"${fileField}": upload_file},
-        headers={"Authorization": f"L402 {macaroon}:{preimage}"},
+        headers={"Authorization": f"Bearer {TOKEN}"},
     )
 print(result.json())`,
 
     javascript: `const API = "https://402ai.net";
+const TOKEN = "abl_your_token_here";
 
-// Step 1: Send request -> get 402 + invoice
-const form1 = new FormData();
-${jsLines.join('\n').split('form.').join('form1.')}
+const form = new FormData();
+${jsLines.join('\n').split('form.').join('form.')}
 
-const step1 = await fetch(\`${'${API}'}${route}\`, {
-  method: "POST",
-  body: form1,
-});
-
-const { invoice } = await step1.json();
-const wwwAuth = step1.headers.get("WWW-Authenticate") || "";
-const macaroon = (wwwAuth.match(/macaroon="([^"]+)"/) || [])[1];
-console.log("Pay this invoice with your wallet:", invoice);
-
-// Step 2: Pay with your wallet, get preimage
-const preimage = prompt("Preimage:");
-
-// Step 3: Re-send same request with L402 auth
-const form2 = new FormData();
-${jsLines.join('\n').split('form.').join('form2.')}
 const result = await fetch(\`${'${API}'}${route}\`, {
   method: "POST",
   headers: {
-    "Authorization": "L402 " + macaroon + ":" + preimage,
+    "Authorization": "Bearer " + TOKEN,
   },
-  body: form2,
+  body: form,
 });
 console.log(await result.json());`,
   };
 }
 
 export function generateSnippets(apiName, endpointPath, example) {
-  const route = routeFor(apiName, endpointPath);
+  const route = routeFor(endpointPath);
   if (!example || !example.content_type) {
     return generateJsonSnippets(route, { content_type: 'json', body: { model: 'gpt-4o-mini' } });
   }

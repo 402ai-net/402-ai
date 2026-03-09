@@ -3,9 +3,9 @@ set -euo pipefail
 
 BASE_URL="${1:-https://402ai.net}"
 REQUEST_BODY="${REQUEST_BODY:-{
-  \"model\": \"gpt-4o-mini\",
-  \"messages\": [{\"role\": \"user\", \"content\": \"Say hello in 5 words.\"}],
-  \"max_tokens\": 24
+  \"model\": \"gpt-image-1-mini\",
+  \"prompt\": \"A neon bitcoin logo\",
+  \"size\": \"1024x1024\"
 }}"
 
 if ! command -v jq >/dev/null 2>&1; then
@@ -15,7 +15,7 @@ fi
 
 echo "=== Step 1: Create API request and get invoice ==="
 STEP1_HEADERS="$(mktemp)"
-STEP1_RAW=$(curl -sS -D "$STEP1_HEADERS" -w "\n%{http_code}" -X POST "$BASE_URL/openai/v1/chat/completions" \
+STEP1_RAW=$(curl -sS -D "$STEP1_HEADERS" -w "\n%{http_code}" -X POST "$BASE_URL/api/v1/images/generations" \
   -H "Content-Type: application/json" \
   -d "$REQUEST_BODY")
 
@@ -55,7 +55,7 @@ fi
 
 echo
 echo "=== Step 3: Re-send with L402 authorization ==="
-REDEEM_RAW=$(curl -sS -w "\n%{http_code}" -X POST "$BASE_URL/openai/v1/chat/completions" \
+REDEEM_RAW=$(curl -sS -w "\n%{http_code}" -X POST "$BASE_URL/api/v1/images/generations" \
   -H "Content-Type: application/json" \
   -H "Authorization: L402 ${MACAROON}:${PREIMAGE}" \
   -d "$REQUEST_BODY")

@@ -2,6 +2,37 @@
 
 Development history and feature changes for 402ai.
 
+## 2026-03-09
+
+### Payment and Settlement
+- Changed API settlement flow so every paid endpoint accepts either prepaid token balance or `L402`
+- Added dynamic payment preference: funded token first, otherwise `L402`
+- Bound `L402` API invoices to accounts so usage-based requests can reconcile after the response returns
+- Added post-settlement extra-charge handling with account debt instead of assuming estimates are always high
+
+### Pricing Correctness
+- Fixed flat-priced endpoint model validation so invalid models fail before payment or invoice issuance
+- Normalized usage accounting for both chat-style and responses-style usage payloads
+- Marked audio transcription as variable-settlement to reflect heuristic duration pricing
+- Enriched `/api/v1/catalog` to expose real pricing strategy metadata instead of flattening non-flat endpoints into generic usage pricing
+
+### Ledger
+- Added account debt tracking fields to the topup ledger
+- Updated account credits to pay down debt before restoring available balance
+- Reused the same account ledger for token-funded and `L402`-funded post-settlement adjustments
+
+### Frontend and Docs
+- Updated docs and catalog copy to reflect that all endpoints accept token or `L402`
+- Updated catalog rendering to show endpoint-specific pricing bases beyond token input/output pricing
+- Added `ARCHITECTURE.md` and documented the new settlement model
+- Fixed `/openapi.json` to serve the custom generated contract instead of FastAPI's default schema
+- Added live-wallet beta validation for topup, `L402`, and catalog-driven end-to-end payment flows
+- Added checked-in audio/image e2e fixtures and aligned catalog multipart examples to them
+- Removed OpenAI image variations from the advertised beta surface because the upstream request currently returns unauthorized with a valid key
+- Removed OpenAI and xAI video generation endpoints from the advertised beta surface because both upstream routes currently return not found
+- Refreshed Fireworks and Together catalog examples to use model IDs that are actually live upstream
+- Corrected the xAI image-generation example payload to remove an unsupported `size` argument
+
 ## 2026-02-24
 
 ### Documentation

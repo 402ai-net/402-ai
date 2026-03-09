@@ -44,7 +44,7 @@ SSH_OPTS="-o StrictHostKeyChecking=accept-new"
 
 # ── target config ──────────────────────────────────────────────
 #   prod  → lion    (402ai.net)
-#   beta  → captain (402ai.net)
+#   beta  → captain (alittlebitofmoney.com)
 # ───────────────────────────────────────────────────────────────
 
 resolve_target() {
@@ -61,7 +61,7 @@ resolve_target() {
       T_HOST="captain"
       T_DIR="/home/abm/402ai"
       T_PORT="3000"
-      T_DOMAIN="402ai.net"
+      T_DOMAIN="alittlebitofmoney.com"
       T_SERVICE="402ai.service"
       ;;
     *)
@@ -76,7 +76,7 @@ usage() {
 Usage:
   ./deploy.sh local        # Run locally
   ./deploy.sh prod         # Deploy to 402ai.net (lion)
-  ./deploy.sh beta         # Deploy to 402ai.net (captain)
+  ./deploy.sh beta         # Deploy to alittlebitofmoney.com (captain)
 
 SSH aliases "lion" and "captain" must be configured in ~/.ssh/config.
 USAGE

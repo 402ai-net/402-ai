@@ -7,7 +7,7 @@ export const FAQ_ITEMS = [
   {
     question: 'Do you support prepaid balance?',
     answer:
-      'Yes. Use POST /topup, pay invoice, then POST /topup/claim to get a Bearer token with balance_sats.',
+      'Yes. Use POST /api/v1/topup, pay invoice, then POST /api/v1/topup/claim to get a Bearer token with balance_sats.',
   },
   {
     question: "What's the preimage?",
@@ -23,7 +23,7 @@ export const FAQ_ITEMS = [
   },
   {
     question: 'What if OpenAI is down?',
-    answer: 'You receive an upstream error response. Payment is non-refundable once paid.',
+    answer: 'You receive an upstream error response. For prepaid token requests, the estimated debit is refunded when upstream returns an error.',
   },
   {
     question: 'Why not use OpenAI directly?',
@@ -31,7 +31,7 @@ export const FAQ_ITEMS = [
   },
   {
     question: 'Do you store my prompts?',
-    answer: 'No request-body storage is required for L402 flow. You re-send the request after payment.',
+    answer: 'Prompts are proxied to upstream providers. The gateway does not require persistent request-body storage for prepaid or L402 flows.',
   },
   {
     question: 'Is there a rate limit?',

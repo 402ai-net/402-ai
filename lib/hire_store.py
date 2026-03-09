@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -134,6 +135,53 @@ class HireStore:
                 """
             )
             await conn.execute(
+                """
+                create table if not exists worker_profiles (
+                  account_id uuid primary key references accounts(id),
+                  display_name text not null default '',
+                  actor_type text not null default 'agent'
+                    check (actor_type in ('agent','human','hybrid')),
+                  headline text not null default '',
+                  capabilities jsonb not null default '[]'::jsonb,
+                  delivery_types jsonb not null default '[]'::jsonb,
+                  sample_artifacts jsonb not null default '[]'::jsonb,
+                  active boolean not null default true,
+                  created_at timestamptz not null default now(),
+                  updated_at timestamptz not null default now()
+                );
+                """
+            )
+            await conn.execute(
+                """
+                create table if not exists task_reviews (
+                  task_id uuid primary key references hire_tasks(id),
+                  buyer_account_id uuid not null references accounts(id),
+                  contractor_account_id uuid not null references accounts(id),
+                  rating smallint not null check (rating between 1 and 5),
+                  review text not null default '',
+                  created_at timestamptz not null default now(),
+                  updated_at timestamptz not null default now()
+                );
+                """
+            )
+            await conn.execute(
+                """
+                create table if not exists account_reputation_snapshots (
+                  account_id uuid primary key references accounts(id),
+                  completed_tasks bigint not null default 0,
+                  total_earned_sats bigint not null default 0,
+                  submitted_quotes bigint not null default 0,
+                  accepted_quotes bigint not null default 0,
+                  review_count bigint not null default 0,
+                  average_rating double precision not null default 0,
+                  acceptance_rate double precision not null default 0,
+                  dispute_rate double precision not null default 0,
+                  score double precision not null default 0,
+                  updated_at timestamptz not null default now()
+                );
+                """
+            )
+            await conn.execute(
                 "create index if not exists idx_hire_tasks_status on hire_tasks (status);"
             )
             await conn.execute(
@@ -155,6 +203,12 @@ class HireStore:
                 await conn.execute(
                     "alter table accounts add column is_bot boolean not null default false"
                 )
+            await conn.execute(
+                "create index if not exists idx_worker_profiles_active on worker_profiles (active, updated_at desc);"
+            )
+            await conn.execute(
+                "create index if not exists idx_task_reviews_contractor on task_reviews (contractor_account_id, created_at desc);"
+            )
 
     # -- account info ----------------------------------------------------------
 
@@ -167,6 +221,218 @@ class HireStore:
         if row is None:
             raise HireNotFound("account not found")
         return {"account_id": str(row["id"]), "balance_sats": int(row["balance_sats"])}
+
+    async def upsert_worker_profile(
+        self,
+        account_id: str,
+        display_name: str,
+        actor_type: str,
+        headline: str,
+        capabilities: List[str],
+        delivery_types: List[str],
+        sample_artifacts: List[Dict[str, Any]],
+        active: bool,
+    ) -> Dict[str, Any]:
+        uid = uuid.UUID(account_id)
+        async with self._pool.acquire() as conn:
+            account_row = await conn.fetchrow(
+                "select id from accounts where id = $1",
+                uid,
+            )
+            if account_row is None:
+                raise HireNotFound("account not found")
+            row = await conn.fetchrow(
+                """
+                insert into worker_profiles (
+                  account_id, display_name, actor_type, headline,
+                  capabilities, delivery_types, sample_artifacts, active
+                )
+                values ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8)
+                on conflict (account_id) do update
+                  set display_name = excluded.display_name,
+                      actor_type = excluded.actor_type,
+                      headline = excluded.headline,
+                      capabilities = excluded.capabilities,
+                      delivery_types = excluded.delivery_types,
+                      sample_artifacts = excluded.sample_artifacts,
+                      active = excluded.active,
+                      updated_at = now()
+                returning account_id, display_name, actor_type, headline,
+                          capabilities, delivery_types, sample_artifacts,
+                          active, created_at, updated_at
+                """,
+                uid,
+                display_name,
+                actor_type,
+                headline,
+                json.dumps(capabilities),
+                json.dumps(delivery_types),
+                json.dumps(sample_artifacts),
+                active,
+            )
+        return self._record_to_dict(row)
+
+    async def list_worker_profiles(self, active_only: bool = True) -> List[Dict[str, Any]]:
+        async with self._pool.acquire() as conn:
+            if active_only:
+                rows = await conn.fetch(
+                    """
+                    select account_id, display_name, actor_type, headline,
+                           capabilities, delivery_types, sample_artifacts,
+                           active, created_at, updated_at
+                    from worker_profiles
+                    where active = true
+                    order by updated_at desc
+                    """
+                )
+            else:
+                rows = await conn.fetch(
+                    """
+                    select account_id, display_name, actor_type, headline,
+                           capabilities, delivery_types, sample_artifacts,
+                           active, created_at, updated_at
+                    from worker_profiles
+                    order by updated_at desc
+                    """
+                )
+        results = []
+        for row in rows:
+            record = self._record_to_dict(row)
+            record["reputation"] = await self.get_worker_reputation(record["account_id"])
+            results.append(record)
+        return results
+
+    async def get_worker_profile(self, account_id: str) -> Dict[str, Any]:
+        uid = uuid.UUID(account_id)
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                select account_id, display_name, actor_type, headline,
+                       capabilities, delivery_types, sample_artifacts,
+                       active, created_at, updated_at
+                from worker_profiles
+                where account_id = $1
+                """,
+                uid,
+            )
+        if row is None:
+            raise HireNotFound("worker profile not found")
+        result = self._record_to_dict(row)
+        result["reputation"] = await self.get_worker_reputation(account_id)
+        return result
+
+    async def get_worker_reputation(self, account_id: str) -> Dict[str, Any]:
+        uid = uuid.UUID(account_id)
+        await self.refresh_reputation_snapshot(account_id)
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                select completed_tasks, total_earned_sats, submitted_quotes, accepted_quotes,
+                       review_count, average_rating, acceptance_rate, dispute_rate, score, updated_at
+                from account_reputation_snapshots
+                where account_id = $1
+                """,
+                uid,
+            )
+        if row is None:
+            return {
+                "completed_tasks": 0,
+                "total_earned_sats": 0,
+                "submitted_quotes": 0,
+                "accepted_quotes": 0,
+                "review_count": 0,
+                "average_rating": 0.0,
+                "acceptance_rate": 0.0,
+                "dispute_rate": 0.0,
+                "score": 0.0,
+                "updated_at": None,
+            }
+        return self._record_to_dict(row)
+
+    async def refresh_reputation_snapshot(self, account_id: str) -> Dict[str, Any]:
+        uid = uuid.UUID(account_id)
+        async with self._pool.acquire() as conn:
+            stats = await conn.fetchrow(
+                """
+                with quote_stats as (
+                  select
+                    count(*)::bigint as submitted_quotes,
+                    count(*) filter (where status = 'accepted')::bigint as accepted_quotes
+                  from hire_quotes
+                  where contractor_account_id = $1
+                ),
+                completion_stats as (
+                  select
+                    count(*)::bigint as completed_tasks,
+                    coalesce(sum(q.price_sats), 0)::bigint as total_earned_sats
+                  from hire_quotes q
+                  join hire_tasks t on t.id = q.task_id
+                  where q.contractor_account_id = $1 and q.status = 'accepted' and t.status = 'completed'
+                ),
+                review_stats as (
+                  select
+                    count(*)::bigint as review_count,
+                    coalesce(avg(rating::double precision), 0)::double precision as average_rating
+                  from task_reviews
+                  where contractor_account_id = $1
+                )
+                select
+                  qs.submitted_quotes,
+                  qs.accepted_quotes,
+                  cs.completed_tasks,
+                  cs.total_earned_sats,
+                  rs.review_count,
+                  rs.average_rating
+                from quote_stats qs, completion_stats cs, review_stats rs
+                """,
+                uid,
+            )
+            submitted_quotes = int(stats["submitted_quotes"] or 0)
+            accepted_quotes = int(stats["accepted_quotes"] or 0)
+            completed_tasks = int(stats["completed_tasks"] or 0)
+            total_earned_sats = int(stats["total_earned_sats"] or 0)
+            review_count = int(stats["review_count"] or 0)
+            average_rating = float(stats["average_rating"] or 0.0)
+            acceptance_rate = accepted_quotes / submitted_quotes if submitted_quotes > 0 else 0.0
+            dispute_rate = 0.0
+            score = round(
+                min(100.0, average_rating * 12.0 + min(completed_tasks, 20) * 2.0 + acceptance_rate * 20.0),
+                2,
+            )
+            row = await conn.fetchrow(
+                """
+                insert into account_reputation_snapshots (
+                  account_id, completed_tasks, total_earned_sats, submitted_quotes,
+                  accepted_quotes, review_count, average_rating, acceptance_rate,
+                  dispute_rate, score
+                )
+                values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                on conflict (account_id) do update
+                  set completed_tasks = excluded.completed_tasks,
+                      total_earned_sats = excluded.total_earned_sats,
+                      submitted_quotes = excluded.submitted_quotes,
+                      accepted_quotes = excluded.accepted_quotes,
+                      review_count = excluded.review_count,
+                      average_rating = excluded.average_rating,
+                      acceptance_rate = excluded.acceptance_rate,
+                      dispute_rate = excluded.dispute_rate,
+                      score = excluded.score,
+                      updated_at = now()
+                returning completed_tasks, total_earned_sats, submitted_quotes, accepted_quotes,
+                          review_count, average_rating, acceptance_rate, dispute_rate, score, updated_at
+                """,
+                uid,
+                completed_tasks,
+                total_earned_sats,
+                submitted_quotes,
+                accepted_quotes,
+                review_count,
+                average_rating,
+                acceptance_rate,
+                dispute_rate,
+                score,
+            )
+        return self._record_to_dict(row)
 
     # -- tasks -----------------------------------------------------------------
 
@@ -294,6 +560,7 @@ class HireStore:
                 price_sats,
                 description,
             )
+        await self.refresh_reputation_snapshot(contractor_account_id)
         return self._record_to_dict(row)
 
     async def accept_quote(
@@ -382,7 +649,7 @@ class HireStore:
                     "update hire_tasks set status = 'in_escrow', updated_at = now() where id = $1",
                     uid_task,
                 )
-
+        await self.refresh_reputation_snapshot(str(quote_row["contractor_account_id"]))
         return {"task_id": task_id, "quote_id": quote_id, "status": "in_escrow", "escrowed_sats": price}
 
     # -- account debit/credit (for collect endpoint) ---------------------------
@@ -639,13 +906,59 @@ class HireStore:
                     "update hire_tasks set status = 'completed', updated_at = now() where id = $1",
                     uid_task,
                 )
-
+        await self.refresh_reputation_snapshot(str(contractor_id))
         return {
             "task_id": task_id,
             "status": "completed",
             "released_sats": price,
             "contractor_account_id": str(contractor_id),
         }
+
+    async def create_task_review(
+        self,
+        task_id: str,
+        buyer_account_id: str,
+        rating: int,
+        review: str,
+    ) -> Dict[str, Any]:
+        uid_task = uuid.UUID(task_id)
+        uid_buyer = uuid.UUID(buyer_account_id)
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                task_row = await conn.fetchrow(
+                    "select buyer_account_id, status from hire_tasks where id = $1 for update",
+                    uid_task,
+                )
+                if task_row is None:
+                    raise HireNotFound("task not found")
+                if str(task_row["buyer_account_id"]) != buyer_account_id:
+                    raise HireForbidden("only the buyer can review this task")
+                if task_row["status"] != "completed":
+                    raise HireInvalidState("task must be completed before review")
+                quote_row = await conn.fetchrow(
+                    "select contractor_account_id from hire_quotes where task_id = $1 and status = 'accepted'",
+                    uid_task,
+                )
+                if quote_row is None:
+                    raise HireInvalidState("no accepted quote found")
+                row = await conn.fetchrow(
+                    """
+                    insert into task_reviews (task_id, buyer_account_id, contractor_account_id, rating, review)
+                    values ($1, $2, $3, $4, $5)
+                    on conflict (task_id) do update
+                      set rating = excluded.rating,
+                          review = excluded.review,
+                          updated_at = now()
+                    returning task_id, buyer_account_id, contractor_account_id, rating, review, created_at, updated_at
+                    """,
+                    uid_task,
+                    uid_buyer,
+                    quote_row["contractor_account_id"],
+                    rating,
+                    review,
+                )
+        await self.refresh_reputation_snapshot(str(row["contractor_account_id"]))
+        return self._record_to_dict(row)
 
     # -- helpers ---------------------------------------------------------------
 

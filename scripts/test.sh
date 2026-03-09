@@ -3,17 +3,21 @@ set -euo pipefail
 
 BASE_URL="${1:-http://localhost:3000}"
 
-if [[ ! -f ".env" ]]; then
-  echo "Missing .env file in current directory" >&2
-  exit 1
+if [[ -f ".env.secrets" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source ./.env.secrets
+  set +a
+fi
+if [[ -f ".env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source ./.env
+  set +a
 fi
 
-set -a
-source ./.env
-set +a
-
 if [[ -z "${PHOENIX_TEST_PASSWORD:-}" ]]; then
-  echo "PHOENIX_TEST_PASSWORD is missing from .env" >&2
+  echo "PHOENIX_TEST_PASSWORD is missing from env/.env/.env.secrets" >&2
   exit 1
 fi
 
@@ -21,12 +25,12 @@ TEST_PHOENIX_URL="${PHOENIX_TEST_URL:-http://localhost:9741}"
 
 echo "=== Step 1: Request API call (expect 402) ==="
 STEP1_HEADERS="$(mktemp)"
-STEP1_RAW=$(curl -sS -D "$STEP1_HEADERS" -w "\n%{http_code}" -X POST "$BASE_URL/api/v1/openai/v1/chat/completions" \
+STEP1_RAW=$(curl -sS -D "$STEP1_HEADERS" -w "\n%{http_code}" -X POST "$BASE_URL/api/v1/images/generations" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "gpt-4o-mini",
-    "messages": [{"role": "user", "content": "Say hello in 5 words"}],
-    "max_tokens": 20
+    "model": "gpt-image-1-mini",
+    "prompt": "A neon bitcoin logo",
+    "size": "1024x1024"
   }')
 
 STEP1_BODY=$(echo "$STEP1_RAW" | sed '$d')
@@ -64,14 +68,14 @@ if [[ -z "$PREIMAGE" ]]; then
 fi
 
 echo
-echo "=== Step 3: Re-send request with L402 authorization ==="
-STEP3_RAW=$(curl -sS -w "\n%{http_code}" -X POST "$BASE_URL/api/v1/openai/v1/chat/completions" \
+echo "=== Step 3: Re-send deterministic request with L402 authorization ==="
+STEP3_RAW=$(curl -sS -w "\n%{http_code}" -X POST "$BASE_URL/api/v1/images/generations" \
   -H "Content-Type: application/json" \
   -H "Authorization: L402 ${MACAROON}:${PREIMAGE}" \
   -d '{
-    "model": "gpt-4o-mini",
-    "messages": [{"role": "user", "content": "Say hello in 5 words"}],
-    "max_tokens": 20
+    "model": "gpt-image-1-mini",
+    "prompt": "A neon bitcoin logo",
+    "size": "1024x1024"
   }')
 STEP3_BODY=$(echo "$STEP3_RAW" | sed '$d')
 STEP3_CODE=$(echo "$STEP3_RAW" | tail -n1)

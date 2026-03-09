@@ -128,9 +128,9 @@ export default function TaskDetail() {
       </section>
 
       {/* Deliveries */}
-      {deliveries.length > 0 && (
-        <section>
-          <h2 className="section-title" style={{ fontSize: '1.1rem' }}>Deliveries</h2>
+      <section>
+        <h2 className="section-title" style={{ fontSize: '1.1rem' }}>Deliveries</h2>
+        {deliveries.length > 0 && (
           <div className="flex flex-col gap-3">
             {deliveries.map((d) => (
               <div key={d.id} className="feature-card">
@@ -144,8 +144,8 @@ export default function TaskDetail() {
               </div>
             ))}
           </div>
-        </section>
-      )}
+        )}
+      </section>
     </div>
   );
 }

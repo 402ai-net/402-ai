@@ -6,9 +6,9 @@ export default function FlowDiagram({ detailed = false }) {
           <span className="step-number">1</span>
           <h3>REQUEST</h3>
           <p>
-            <span className="inline-code">POST /openai/v1/...</span>
+            <span className="inline-code">POST /api/v1/&lt;endpoint&gt;</span>
             <br />
-            Returns 402 with invoice and payment hash.
+            Use a funded token if available, otherwise pay with L402.
           </p>
         </div>
         <div className="flow-arrow" aria-hidden>
@@ -16,11 +16,11 @@ export default function FlowDiagram({ detailed = false }) {
         </div>
         <div className="flow-step">
           <span className="step-number">2</span>
-          <h3>PAY</h3>
+          <h3>ROUTE</h3>
           <p>
-            Pay the BOLT11 invoice with any Lightning wallet.
+            402ai routes by model to the configured provider.
             <br />
-            Your wallet reveals a preimage.
+            Cheapest eligible route is selected automatically.
           </p>
         </div>
         <div className="flow-arrow" aria-hidden>
@@ -28,20 +28,20 @@ export default function FlowDiagram({ detailed = false }) {
         </div>
         <div className="flow-step">
           <span className="step-number">3</span>
-          <h3>RE-SEND</h3>
+          <h3>SETTLE</h3>
           <p>
-            <span className="inline-code">POST /openai/v1/... + Authorization: L402 ...</span>
+            Estimates are debited before execution.
             <br />
-            Returns the upstream API response.
+            Usage-based requests refund deltas after settlement.
           </p>
         </div>
       </div>
 
       {detailed ? (
         <div className="preimage-callout">
-          <strong>What&apos;s a preimage?</strong> When you pay a Lightning invoice, the network reveals
-          the preimage: a 64-character hex string. Re-send your original request with
+          <strong>L402 remains available for one-shot settlement.</strong> All endpoints can use
           <span className="inline-code"> Authorization: L402 {'<macaroon>:<preimage>'}</span>.
+          Usage-based endpoints settle final cost after the response returns.
         </div>
       ) : null}
     </div>

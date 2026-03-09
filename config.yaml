@@ -210,7 +210,7 @@ apis:
           fields:
             model: "gpt-image-1"
             image: "@image.png"
-            prompt: "Add lightning bolts to the background"
+            prompt: "Add a soft blue border around the image"
           file_field: "image"
           file_name: "image.png"
           file_comment: "image file (png)"
@@ -218,7 +218,7 @@ apis:
             invalid_fields:
               model: "gpt-image-1"
               image: "@__E2E_TEXT_FILE__"
-              prompt: "Add lightning bolts to the background"
+              prompt: "Add a soft blue border around the image"
             error_keyword: "image"
         models:
           gpt-image-1.5: {}
@@ -226,31 +226,6 @@ apis:
           gpt-image-1-mini: {}
           dall-e-2: {}
           _default: {}
-
-
-      # ── Image Variations ──────────────────────────────────────────
-      # POST /v1/images/variations
-      # Only DALL-E 2 supports this. Flat rate.
-      - path: "/v1/images/variations"
-        method: POST
-        description: "Generate image variations (DALL-E 2)"
-        max_request_bytes: 4194304  # 4MB for image upload
-        price_type: flat
-        flat_key: image_variations
-        example:
-          content_type: multipart
-          fields:
-            model: "dall-e-2"
-            image: "@image.png"
-          file_field: "image"
-          file_name: "image.png"
-          file_comment: "image file (png)"
-          e2e:
-            invalid_fields:
-              model: "dall-e-2"
-              image: "@__E2E_TEXT_FILE__"
-            error_keyword: "image"
-
 
       # ── Text-to-Speech ────────────────────────────────────────────
       # POST /v1/audio/speech
@@ -288,14 +263,15 @@ apis:
         description: "Transcribe audio to text (Whisper, GPT-4o)"
         max_request_bytes: 10485760  # 10MB
         price_type: audio_transcription
+        settlement_mode: variable
         example:
           content_type: multipart
           fields:
             model: "whisper-1"
-            file: "@sample.mp3"
+            file: "@sample.wav"
           file_field: "file"
-          file_name: "sample.mp3"
-          file_comment: "audio file (mp3, wav, m4a, etc.)"
+          file_name: "sample.wav"
+          file_comment: "audio file (wav fixture for e2e)"
           e2e:
             invalid_fields:
               model: "whisper-1"
@@ -321,10 +297,10 @@ apis:
           content_type: multipart
           fields:
             model: "whisper-1"
-            file: "@sample.mp3"
+            file: "@sample.wav"
           file_field: "file"
-          file_name: "sample.mp3"
-          file_comment: "audio file (mp3, wav, m4a, etc.)"
+          file_name: "sample.wav"
+          file_comment: "audio file (wav fixture for e2e)"
           e2e:
             invalid_fields:
               model: "whisper-1"
@@ -382,30 +358,6 @@ apis:
           text-moderation-stable: {}
           _default: {}
 
-
-      # ── Video Generation (via Sora) ───────────────────────────────
-      # POST /v1/video/generations
-      # Priced by duration × per-second rate.
-      - path: "/v1/video/generations"
-        method: POST
-        description: "Generate videos (Sora 2)"
-        price_type: video_generation
-        example:
-          content_type: json
-          body:
-            model: "sora-2"
-            prompt: "A golden bitcoin spinning slowly against a starry night sky."
-          e2e:
-            required_field: "prompt"
-            invalid_body:
-              model: "not-a-real-model"
-              prompt: "A golden bitcoin spinning slowly against a starry night sky."
-            require_error_message: false
-        models:
-          sora-2: {}
-          sora-2-pro: {}
-          _default: {}
-
   openrouter:
     name: "OpenRouter"
     upstream_base: "https://openrouter.ai/api"
@@ -438,16 +390,230 @@ apis:
                 - role: "user"
                   content: "Say hello in five words."
         models:
-          "openai/gpt-4o-mini":
+          # BEGIN AUTO_OPENROUTER_MODELS
+          "anthropic/claude-3-haiku":
+            max_output_tokens: 4000
+          "cohere/command-r-08-2024":
+            max_output_tokens: 4000
+          "cohere/command-r7b-12-2024":
+            max_output_tokens: 4000
+          "deepseek/deepseek-chat":
+            max_output_tokens: 4000
+          "deepseek/deepseek-chat-v3-0324":
+            max_output_tokens: 4000
+          "deepseek/deepseek-chat-v3.1":
+            max_output_tokens: 4000
+          "deepseek/deepseek-r1-distill-llama-70b":
+            max_output_tokens: 4000
+          "deepseek/deepseek-r1-distill-qwen-32b":
+            max_output_tokens: 4000
+          "deepseek/deepseek-v3.1-terminus":
+            max_output_tokens: 4000
+          "deepseek/deepseek-v3.1-terminus:exacto":
+            max_output_tokens: 4000
+          "deepseek/deepseek-v3.2":
+            max_output_tokens: 4000
+          "deepseek/deepseek-v3.2-exp":
+            max_output_tokens: 4000
+          "deepseek/deepseek-v3.2-speciale":
+            max_output_tokens: 4000
+          "google/gemini-2.0-flash-001":
+            max_output_tokens: 4000
+          "google/gemini-2.0-flash-lite-001":
+            max_output_tokens: 4000
+          "google/gemini-2.5-flash-lite":
+            max_output_tokens: 4000
+          "google/gemini-2.5-flash-lite-preview-09-2025":
+            max_output_tokens: 4000
+          "google/gemini-3.1-flash-lite-preview":
+            max_output_tokens: 4000
+          "google/gemma-2-27b-it":
+            max_output_tokens: 4000
+          "google/gemma-2-9b-it":
+            max_output_tokens: 4000
+          "google/gemma-3-12b-it":
+            max_output_tokens: 4000
+          "google/gemma-3-27b-it":
+            max_output_tokens: 4000
+          "google/gemma-3-4b-it":
+            max_output_tokens: 4000
+          "google/gemma-3n-e4b-it":
+            max_output_tokens: 4000
+          "meta-llama/llama-3-70b-instruct":
+            max_output_tokens: 4000
+          "meta-llama/llama-3-8b-instruct":
+            max_output_tokens: 4000
+          "meta-llama/llama-3.1-70b-instruct":
+            max_output_tokens: 4000
+          "meta-llama/llama-3.1-8b-instruct":
+            max_output_tokens: 4000
+          "meta-llama/llama-3.2-11b-vision-instruct":
+            max_output_tokens: 4000
+          "meta-llama/llama-3.2-1b-instruct":
+            max_output_tokens: 4000
+          "meta-llama/llama-3.2-3b-instruct":
+            max_output_tokens: 4000
+          "meta-llama/llama-3.3-70b-instruct":
+            max_output_tokens: 4000
+          "meta-llama/llama-4-maverick":
+            max_output_tokens: 4000
+          "meta-llama/llama-4-scout":
+            max_output_tokens: 4000
+          "meta-llama/llama-guard-2-8b":
+            max_output_tokens: 4000
+          "meta-llama/llama-guard-3-8b":
+            max_output_tokens: 4000
+          "meta-llama/llama-guard-4-12b":
+            max_output_tokens: 4000
+          "minimax/minimax-01":
+            max_output_tokens: 4000
+          "minimax/minimax-m2":
+            max_output_tokens: 4000
+          "minimax/minimax-m2-her":
+            max_output_tokens: 4000
+          "minimax/minimax-m2.1":
+            max_output_tokens: 4000
+          "minimax/minimax-m2.5":
+            max_output_tokens: 4000
+          "mistralai/codestral-2508":
+            max_output_tokens: 4000
+          "mistralai/devstral-small":
+            max_output_tokens: 4000
+          "mistralai/ministral-14b-2512":
+            max_output_tokens: 4000
+          "mistralai/ministral-3b-2512":
+            max_output_tokens: 4000
+          "mistralai/ministral-8b-2512":
+            max_output_tokens: 4000
+          "mistralai/mistral-7b-instruct-v0.1":
+            max_output_tokens: 4000
+          "mistralai/mistral-large-2512":
+            max_output_tokens: 4000
+          "mistralai/mistral-nemo":
+            max_output_tokens: 4000
+          "mistralai/mistral-saba":
+            max_output_tokens: 4000
+          "mistralai/mistral-small-24b-instruct-2501":
+            max_output_tokens: 4000
+          "mistralai/mistral-small-3.1-24b-instruct":
+            max_output_tokens: 4000
+          "mistralai/mistral-small-3.2-24b-instruct":
+            max_output_tokens: 4000
+          "mistralai/mistral-small-creative":
+            max_output_tokens: 4000
+          "mistralai/mixtral-8x7b-instruct":
+            max_output_tokens: 4000
+          "mistralai/voxtral-small-24b-2507":
+            max_output_tokens: 4000
+          "nousresearch/hermes-2-pro-llama-3-8b":
+            max_output_tokens: 4000
+          "nousresearch/hermes-3-llama-3.1-70b":
+            max_output_tokens: 4000
+          "nousresearch/hermes-4-70b":
             max_output_tokens: 4000
           "openai/gpt-4.1-mini":
             max_output_tokens: 4000
-          "anthropic/claude-3.5-haiku":
+          "openai/gpt-4.1-nano":
             max_output_tokens: 4000
-          "anthropic/claude-sonnet-4.5":
+          "openai/gpt-4o-mini":
+            max_output_tokens: 4000
+          "openai/gpt-4o-mini-2024-07-18":
+            max_output_tokens: 4000
+          "openai/gpt-4o-mini-search-preview":
+            max_output_tokens: 4000
+          "openai/gpt-5-nano":
+            max_output_tokens: 4000
+          "openai/gpt-oss-120b":
+            max_output_tokens: 4000
+          "openai/gpt-oss-120b:exacto":
+            max_output_tokens: 4000
+          "openai/gpt-oss-20b":
+            max_output_tokens: 4000
+          "openai/gpt-oss-safeguard-20b":
+            max_output_tokens: 4000
+          "qwen/qwen-2.5-72b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen-2.5-7b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen-2.5-coder-32b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen-2.5-vl-7b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen-plus":
+            max_output_tokens: 4000
+          "qwen/qwen-plus-2025-07-28":
+            max_output_tokens: 4000
+          "qwen/qwen-plus-2025-07-28:thinking":
+            max_output_tokens: 4000
+          "qwen/qwen-turbo":
+            max_output_tokens: 4000
+          "qwen/qwen-vl-plus":
+            max_output_tokens: 4000
+          "qwen/qwen2.5-coder-7b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen2.5-vl-32b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen2.5-vl-72b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen3-14b":
+            max_output_tokens: 4000
+          "qwen/qwen3-235b-a22b-2507":
+            max_output_tokens: 4000
+          "qwen/qwen3-30b-a3b":
+            max_output_tokens: 4000
+          "qwen/qwen3-30b-a3b-instruct-2507":
+            max_output_tokens: 4000
+          "qwen/qwen3-30b-a3b-thinking-2507":
+            max_output_tokens: 4000
+          "qwen/qwen3-32b":
+            max_output_tokens: 4000
+          "qwen/qwen3-8b":
+            max_output_tokens: 4000
+          "qwen/qwen3-coder":
+            max_output_tokens: 4000
+          "qwen/qwen3-coder-30b-a3b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen3-coder-flash":
+            max_output_tokens: 4000
+          "qwen/qwen3-coder-next":
+            max_output_tokens: 4000
+          "qwen/qwen3-next-80b-a3b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen3-next-80b-a3b-thinking":
+            max_output_tokens: 4000
+          "qwen/qwen3-vl-235b-a22b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen3-vl-30b-a3b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen3-vl-32b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen3-vl-8b-instruct":
+            max_output_tokens: 4000
+          "qwen/qwen3-vl-8b-thinking":
+            max_output_tokens: 4000
+          "qwen/qwen3.5-27b":
+            max_output_tokens: 4000
+          "qwen/qwen3.5-35b-a3b":
+            max_output_tokens: 4000
+          "qwen/qwen3.5-flash-02-23":
+            max_output_tokens: 4000
+          "qwen/qwen3.5-plus-02-15":
+            max_output_tokens: 4000
+          "qwen/qwq-32b":
+            max_output_tokens: 4000
+          "x-ai/grok-3-mini":
+            max_output_tokens: 4000
+          "x-ai/grok-3-mini-beta":
+            max_output_tokens: 4000
+          "x-ai/grok-4-fast":
+            max_output_tokens: 4000
+          "x-ai/grok-4.1-fast":
+            max_output_tokens: 4000
+          "x-ai/grok-code-fast-1":
             max_output_tokens: 4000
           _default:
             max_output_tokens: 4000
+# END AUTO_OPENROUTER_MODELS
 
   anthropic:
     name: "Anthropic"
@@ -491,3 +657,123 @@ apis:
             max_output_tokens: 4000
           _default:
             max_output_tokens: 4000
+
+  xai:
+    name: "xAI"
+    upstream_base: "https://api.x.ai"
+    api_key_env: "XAI_TOKEN"
+    auth_header: "Authorization"
+    auth_prefix: "Bearer "
+    extra_headers: {}
+
+    endpoints:
+      - path: "/v1/chat/completions"
+        method: POST
+        description: "Chat completions via xAI Grok models"
+        price_type: token_usage
+        example:
+          content_type: json
+          body:
+            model: "grok-3-mini"
+            messages:
+              - role: "user"
+                content: "Say hello in five words."
+        models:
+          grok-3: { max_output_tokens: 4000 }
+          grok-3-mini: { max_output_tokens: 4000 }
+          grok-4-0709: { max_output_tokens: 4000 }
+          grok-4-1-fast-non-reasoning: { max_output_tokens: 4000 }
+          grok-4-1-fast-reasoning: { max_output_tokens: 4000 }
+          grok-4-fast-non-reasoning: { max_output_tokens: 4000 }
+          grok-4-fast-reasoning: { max_output_tokens: 4000 }
+          grok-code-fast-1: { max_output_tokens: 4000 }
+          _default: { max_output_tokens: 4000 }
+
+      - path: "/v1/images/generations"
+        method: POST
+        description: "Image generation via xAI Grok Imagine"
+        price_type: image_generation
+        example:
+          content_type: json
+          body:
+            model: "grok-imagine-image"
+            prompt: "A neon bitcoin logo over brushed steel."
+        models:
+          grok-imagine-image: {}
+          grok-imagine-image-pro: {}
+          _default: {}
+  groq:
+    name: "Groq"
+    upstream_base: "https://api.groq.com/openai"
+    api_key_env: "GROQ"
+    auth_header: "Authorization"
+    auth_prefix: "Bearer "
+    extra_headers: {}
+
+    endpoints:
+      - path: "/v1/chat/completions"
+        method: POST
+        description: "Chat completions via Groq (OpenAI-compatible)"
+        price_type: token_usage
+        example:
+          content_type: json
+          body:
+            model: "llama-3.3-70b-versatile"
+            messages:
+              - role: "user"
+                content: "Say hello in five words."
+        models:
+          llama-3.3-70b-versatile: { max_output_tokens: 4000 }
+          llama-3.1-8b-instant: { max_output_tokens: 4000 }
+          _default: { max_output_tokens: 4000 }
+
+  together:
+    name: "Together AI"
+    upstream_base: "https://api.together.xyz"
+    api_key_env: "TOGETHER"
+    auth_header: "Authorization"
+    auth_prefix: "Bearer "
+    extra_headers: {}
+
+    endpoints:
+      - path: "/v1/chat/completions"
+        method: POST
+        description: "Chat completions via Together AI"
+        price_type: token_usage
+        example:
+          content_type: json
+          body:
+            model: "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo"
+            messages:
+              - role: "user"
+                content: "Say hello in five words."
+        models:
+          meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo: { max_output_tokens: 4000 }
+          meta-llama/Meta-Llama-3-8B-Instruct-Lite: { max_output_tokens: 4000 }
+          _default: { max_output_tokens: 4000 }
+
+  fireworks:
+    name: "Fireworks"
+    upstream_base: "https://api.fireworks.ai/inference"
+    api_key_env: "FIREWORKS"
+    auth_header: "Authorization"
+    auth_prefix: "Bearer "
+    extra_headers: {}
+
+    endpoints:
+      - path: "/v1/chat/completions"
+        method: POST
+        description: "Chat completions via Fireworks"
+        price_type: token_usage
+        example:
+          content_type: json
+          body:
+            model: "accounts/fireworks/models/deepseek-v3p1"
+            messages:
+              - role: "user"
+                content: "Say hello in five words."
+        models:
+          accounts/fireworks/models/deepseek-v3p1: { max_output_tokens: 4000 }
+          accounts/fireworks/models/gpt-oss-20b: { max_output_tokens: 4000 }
+          accounts/fireworks/models/kimi-k2-instruct-0905: { max_output_tokens: 4000 }
+          _default: { max_output_tokens: 4000 }

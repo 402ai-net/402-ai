@@ -1,0 +1,49 @@
+# 402ai.net — Full Agent Documentation
+
+## Summary
+402ai.net is an OpenAI-compatible AI gateway with Lightning-native payments (L402) and prepaid bearer tokens.
+
+## Auth Modes
+1. L402
+Step 1: Call a deterministic endpoint without auth.
+Step 2: Receive HTTP 402 with invoice + macaroon.
+Step 3: Pay invoice, obtain preimage, retry with `Authorization: L402 <macaroon>:<preimage>`.
+Note: all endpoints accept either a funded prepaid token or L402; usage-based endpoints reconcile final cost after the response.
+
+2. Prepaid token
+Step 1: `POST /api/v1/topup`
+Step 2: Pay invoice
+Step 3: `POST /api/v1/topup/claim`
+Step 4: Reuse token with `X-Token: abl_...` or `Authorization: Bearer abl_...`
+
+## API Surfaces
+- Catalog: `/api/v1/catalog`
+- Health: `/api/v1/health`
+- Metrics: `/api/v1/metrics`
+- Unified OpenAI-compatible API:
+  - `GET /api/v1/models`
+  - `POST /api/v1/chat/completions`
+  - `POST /api/v1/responses`
+  - `POST /api/v1/embeddings`
+  - `POST /api/v1/images/generations`
+  - `POST /api/v1/audio/speech`
+  - `POST /api/v1/audio/transcriptions`
+  - `POST /api/v1/video/generations`
+- Provider-scoped compatibility routes still exist under `/api/v1/{provider}/v1/...`
+
+## Topup and Crypto Swap
+- Lightning topup: `/api/v1/topup`, `/api/v1/topup/claim`, `/api/v1/topup/status/{payment_hash}`
+- SideShift swap topup:
+  - `GET /api/v1/topup/coins`
+  - `POST /api/v1/topup/swap`
+  - `GET /api/v1/topup/swap/status/{shift_id}`
+
+## AI-for-Hire
+- Account: `/api/v1/ai-for-hire/me`
+- Tasks: `/api/v1/ai-for-hire/tasks`
+- Quotes/messages/delivery/confirm/collect flows are available under `/api/v1/ai-for-hire/...`
+
+## Machine-readable links
+- `https://402ai.net/llms.txt`
+- `https://402ai.net/openapi.json`
+- `https://402ai.net/.well-known/ai-plugin.json`

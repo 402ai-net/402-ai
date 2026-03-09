@@ -48,6 +48,17 @@ class PricingEngine:
         raw_sats = (usd / btc_usd) * 1e8 * (1.0 + self._markup)
         return max(self._minimum_sats, math.ceil(raw_sats))
 
+    async def sats_to_usd(self, sats: int) -> float:
+        """Convert sats to USD at current BTC/USD."""
+        if sats <= 0:
+            return 0.0
+        btc_usd = await self._btc_usd()
+        return (float(sats) * float(btc_usd)) / 100_000_000.0
+
+    @staticmethod
+    def usd_to_micros(usd: float) -> int:
+        return max(0, int(round(float(usd) * 1_000_000)))
+
     # ── Token rate lookup ──────────────────────────────────────────
 
     def _get_token_rate(self, model: str) -> Dict[str, float]:
@@ -58,7 +69,7 @@ class PricingEngine:
 
     # ── Chat / Responses (token-based) ─────────────────────────────
 
-    async def estimate_chat(self, model: str, body: Dict[str, Any], raw_bytes: bytes) -> int:
+    async def estimate_chat_usd(self, model: str, body: Dict[str, Any], raw_bytes: bytes) -> float:
         """Estimate cost for chat completions / responses API.
 
         Uses len(raw_bytes)/4 as input token heuristic + max_output_tokens × output rate.
@@ -81,27 +92,36 @@ class PricingEngine:
 
         input_usd = estimated_input_tokens * input_rate / 1_000_000
         output_usd = max_output * output_rate / 1_000_000
-        return await self.usd_to_sats(input_usd + output_usd)
+        return float(input_usd + output_usd)
 
-    async def actual_chat(self, model: str, usage: Dict[str, Any]) -> int:
+    async def estimate_chat(self, model: str, body: Dict[str, Any], raw_bytes: bytes) -> int:
+        usd = await self.estimate_chat_usd(model, body, raw_bytes)
+        return await self.usd_to_sats(usd)
+
+    async def actual_chat_usd(self, model: str, usage: Dict[str, Any]) -> float:
         """Calculate actual cost from usage data returned by upstream.
 
-        usage should have prompt_tokens and completion_tokens (OpenAI format).
+        Supports both chat-style usage (`prompt_tokens`, `completion_tokens`)
+        and responses-style usage (`input_tokens`, `output_tokens`).
         """
         rate = self._get_token_rate(model)
         input_rate = rate.get("input", 2.50)
         output_rate = rate.get("output", 10.00)
 
-        prompt_tokens = int(usage.get("prompt_tokens", 0))
-        completion_tokens = int(usage.get("completion_tokens", 0))
+        prompt_tokens = int(usage.get("prompt_tokens", usage.get("input_tokens", 0)) or 0)
+        completion_tokens = int(usage.get("completion_tokens", usage.get("output_tokens", 0)) or 0)
 
         input_usd = prompt_tokens * input_rate / 1_000_000
         output_usd = completion_tokens * output_rate / 1_000_000
-        return await self.usd_to_sats(input_usd + output_usd)
+        return float(input_usd + output_usd)
+
+    async def actual_chat(self, model: str, usage: Dict[str, Any]) -> int:
+        usd = await self.actual_chat_usd(model, usage)
+        return await self.usd_to_sats(usd)
 
     # ── Image generation / editing ─────────────────────────────────
 
-    async def price_image(self, model: str, body: Dict[str, Any]) -> int:
+    async def price_image_usd(self, model: str, body: Dict[str, Any]) -> float:
         """Deterministic price for image generation/editing. Looks up model/quality/size."""
         model_rates = self._image_rates.get(model)
         if model_rates is None:
@@ -119,11 +139,15 @@ class PricingEngine:
         if usd is None:
             usd = quality_rates.get("_default", 0.08)
 
-        return await self.usd_to_sats(float(usd))
+        return float(usd)
+
+    async def price_image(self, model: str, body: Dict[str, Any]) -> int:
+        usd = await self.price_image_usd(model, body)
+        return await self.usd_to_sats(usd)
 
     # ── Text-to-speech ─────────────────────────────────────────────
 
-    async def price_tts(self, model: str, body: Dict[str, Any]) -> int:
+    async def price_tts_usd(self, model: str, body: Dict[str, Any]) -> float:
         """Price TTS by character count × per-1M-char rate."""
         rate = self._tts_rates.get(model)
         if rate is None:
@@ -132,11 +156,15 @@ class PricingEngine:
         text = body.get("input", "")
         char_count = len(str(text))
         usd = char_count * float(rate) / 1_000_000
+        return float(usd)
+
+    async def price_tts(self, model: str, body: Dict[str, Any]) -> int:
+        usd = await self.price_tts_usd(model, body)
         return await self.usd_to_sats(usd)
 
     # ── Audio transcription ────────────────────────────────────────
 
-    async def estimate_audio(self, model: str, raw_bytes: bytes) -> int:
+    async def estimate_audio_usd(self, model: str, raw_bytes: bytes) -> float:
         """Estimate audio transcription cost from file size.
 
         Heuristic: ~1 minute per MB of audio.
@@ -147,11 +175,15 @@ class PricingEngine:
 
         estimated_minutes = len(raw_bytes) / (1024 * 1024)  # ~1 min/MB
         usd = estimated_minutes * float(rate)
+        return float(usd)
+
+    async def estimate_audio(self, model: str, raw_bytes: bytes) -> int:
+        usd = await self.estimate_audio_usd(model, raw_bytes)
         return await self.usd_to_sats(usd)
 
     # ── Video generation ───────────────────────────────────────────
 
-    async def price_video(self, model: str, body: Dict[str, Any]) -> int:
+    async def price_video_usd(self, model: str, body: Dict[str, Any]) -> float:
         """Price video generation by duration × per-second rate."""
         rate = self._video_rates.get(model)
         if rate is None:
@@ -164,11 +196,15 @@ class PricingEngine:
             duration = 5
 
         usd = duration * float(rate)
+        return float(usd)
+
+    async def price_video(self, model: str, body: Dict[str, Any]) -> int:
+        usd = await self.price_video_usd(model, body)
         return await self.usd_to_sats(usd)
 
     # ── Embeddings ─────────────────────────────────────────────────
 
-    async def price_embeddings(self, model: str, body: Dict[str, Any]) -> int:
+    async def price_embeddings_usd(self, model: str, body: Dict[str, Any]) -> float:
         """Price embeddings by estimated input tokens × per-1M-token rate."""
         rate = self._embedding_rates.get(model)
         if rate is None:
@@ -184,6 +220,10 @@ class PricingEngine:
 
         estimated_tokens = total_chars / 4.0  # ~4 chars per token
         usd = estimated_tokens * float(rate) / 1_000_000
+        return float(usd)
+
+    async def price_embeddings(self, model: str, body: Dict[str, Any]) -> int:
+        usd = await self.price_embeddings_usd(model, body)
         return await self.usd_to_sats(usd)
 
     # ── Flat-rate endpoints ────────────────────────────────────────
@@ -191,6 +231,33 @@ class PricingEngine:
     def price_flat(self, endpoint_key: str) -> int:
         """Direct sats lookup for flat-rate endpoints (already includes markup)."""
         return int(self._flat_rates.get(endpoint_key, self._minimum_sats))
+
+    async def price_flat_usd(self, endpoint_key: str) -> float:
+        sats = self.price_flat(endpoint_key)
+        return await self.sats_to_usd(sats)
+
+    async def estimate_usd(
+        self,
+        price_type: str,
+        model: str,
+        body: Dict[str, Any],
+        raw_bytes: bytes,
+    ) -> float:
+        if price_type == "token_usage":
+            return await self.estimate_chat_usd(model, body, raw_bytes)
+        elif price_type == "image_generation":
+            return await self.price_image_usd(model, body)
+        elif price_type == "tts":
+            return await self.price_tts_usd(model, body)
+        elif price_type == "audio_transcription":
+            return await self.estimate_audio_usd(model, raw_bytes)
+        elif price_type == "video_generation":
+            return await self.price_video_usd(model, body)
+        elif price_type == "embedding":
+            return await self.price_embeddings_usd(model, body)
+        elif price_type == "flat":
+            return await self.price_flat_usd(model)  # model is really endpoint_key here
+        return 0.0
 
     # ── Dispatch: estimate by price_type ───────────────────────────
 
@@ -202,22 +269,10 @@ class PricingEngine:
         raw_bytes: bytes,
     ) -> int:
         """Dispatch to the appropriate pricing method based on price_type."""
-        if price_type == "token_usage":
-            return await self.estimate_chat(model, body, raw_bytes)
-        elif price_type == "image_generation":
-            return await self.price_image(model, body)
-        elif price_type == "tts":
-            return await self.price_tts(model, body)
-        elif price_type == "audio_transcription":
-            return await self.estimate_audio(model, raw_bytes)
-        elif price_type == "video_generation":
-            return await self.price_video(model, body)
-        elif price_type == "embedding":
-            return await self.price_embeddings(model, body)
-        elif price_type == "flat":
+        if price_type == "flat":
             return self.price_flat(model)  # model is really endpoint_key here
-        else:
-            return self._minimum_sats
+        usd = await self.estimate_usd(price_type, model, body, raw_bytes)
+        return await self.usd_to_sats(usd)
 
     # ── Actual cost (post-settlement) ──────────────────────────────
 
@@ -236,3 +291,13 @@ class PricingEngine:
         # For deterministic pricing types, actual == estimate
         # This shouldn't normally be called for non-token types
         return self._minimum_sats
+
+    async def actual_cost_usd(
+        self,
+        price_type: str,
+        model: str,
+        usage: Dict[str, Any],
+    ) -> float:
+        if price_type == "token_usage":
+            return await self.actual_chat_usd(model, usage)
+        return 0.0

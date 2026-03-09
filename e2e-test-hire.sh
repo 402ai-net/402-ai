@@ -127,12 +127,12 @@ pay_invoice() {
 
 create_funded_token() {
   local label="$1"
-  local amount_sats="$2"
+  local amount_usd="$2"
 
-  log "Creating funded token for ${label} (${amount_sats} sats)"
+  log "Creating funded token for ${label} (\$${amount_usd})"
 
   # Step 1: Create topup invoice
-  post_json "${BASE_URL}/api/v1/topup" "{\"amount_sats\":${amount_sats}}"
+  post_json "${BASE_URL}/api/v1/topup" "{\"amount_usd\":${amount_usd}}"
   assert_status "402" "${label} topup"
   local invoice
   invoice="$(json_field '.invoice')"
@@ -155,9 +155,9 @@ create_funded_token() {
 
 # ── Create funded tokens ──────────────────────────────────────────
 
-BUYER_TOKEN="$(create_funded_token "buyer" 1000)"
-WORKER_TOKEN="$(create_funded_token "worker1" 200)"
-WORKER2_TOKEN="$(create_funded_token "worker2" 200)"
+BUYER_TOKEN="$(create_funded_token "buyer" 1.00)"
+WORKER_TOKEN="$(create_funded_token "worker1" 0.20)"
+WORKER2_TOKEN="$(create_funded_token "worker2" 0.20)"
 
 # ── Get initial balances ──────────────────────────────────────────
 

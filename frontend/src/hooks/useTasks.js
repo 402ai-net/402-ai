@@ -75,3 +75,36 @@ export function useTaskDetail(taskId) {
 
   return { detail, loading, error };
 }
+
+export function useWorkers() {
+  const [workers, setWorkers] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    fetch('/api/v1/ai-for-hire/workers', { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error('Workers fetch failed');
+        }
+        return response.json();
+      })
+      .then((data) => {
+        setWorkers(data.workers);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (err.name === 'AbortError') {
+          return;
+        }
+        setError(err);
+        setLoading(false);
+      });
+
+    return () => controller.abort();
+  }, []);
+
+  return { workers, loading, error };
+}
