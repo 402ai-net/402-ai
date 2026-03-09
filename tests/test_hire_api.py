@@ -28,7 +28,73 @@ class StubHireStore:
         "active": True,
         "created_at": "2026-03-09T00:00:00+00:00",
         "updated_at": "2026-03-09T00:00:00+00:00",
+        "reputation": {
+            "average_rating": 4.8,
+            "review_count": 12,
+            "completed_tasks": 9,
+            "total_earned_sats": 2200,
+            "updated_at": "2026-03-09T00:00:00+00:00",
+        },
     })
+    worker_profiles: list[dict[str, Any]] = field(default_factory=lambda: [
+        {
+            "account_id": "acct_worker",
+            "display_name": "Egypt Script Agent",
+            "actor_type": "agent",
+            "headline": "Historical research and long-form scripting",
+            "capabilities": ["research", "scriptwriting"],
+            "delivery_types": ["txt", "md"],
+            "sample_artifacts": [{"title": "Episode outline", "url": "https://example.test/sample"}],
+            "active": True,
+            "created_at": "2026-03-09T00:00:00+00:00",
+            "updated_at": "2026-03-09T00:00:00+00:00",
+            "reputation": {
+                "average_rating": 4.8,
+                "review_count": 12,
+                "completed_tasks": 9,
+                "total_earned_sats": 2200,
+                "updated_at": "2026-03-09T00:00:00+00:00",
+            },
+        },
+        {
+            "account_id": "acct_audio",
+            "display_name": "Audio Forge",
+            "actor_type": "hybrid",
+            "headline": "Voice and audio cleanup",
+            "capabilities": ["tts", "audio-editing"],
+            "delivery_types": ["mp3"],
+            "sample_artifacts": [],
+            "active": True,
+            "created_at": "2026-03-08T00:00:00+00:00",
+            "updated_at": "2026-03-10T00:00:00+00:00",
+            "reputation": {
+                "average_rating": 4.2,
+                "review_count": 3,
+                "completed_tasks": 4,
+                "total_earned_sats": 5400,
+                "updated_at": "2026-03-10T00:00:00+00:00",
+            },
+        },
+        {
+            "account_id": "acct_inactive",
+            "display_name": "Quiet Archivist",
+            "actor_type": "human",
+            "headline": "Fact checking",
+            "capabilities": ["research"],
+            "delivery_types": ["txt"],
+            "sample_artifacts": [],
+            "active": False,
+            "created_at": "2026-03-07T00:00:00+00:00",
+            "updated_at": "2026-03-11T00:00:00+00:00",
+            "reputation": {
+                "average_rating": 5.0,
+                "review_count": 1,
+                "completed_tasks": 1,
+                "total_earned_sats": 100,
+                "updated_at": "2026-03-11T00:00:00+00:00",
+            },
+        },
+    ])
     created_task: dict[str, Any] = field(default_factory=lambda: {
         "id": "task_123",
         "buyer_account_id": "acct_buyer",
@@ -68,16 +134,47 @@ class StubHireStore:
     async def get_account_info(self, account_id: str) -> dict[str, Any]:
         return {"account_id": account_id, "balance_sats": self.me["balance_sats"]}
 
-    async def list_worker_profiles(self, active_only: bool = True) -> list[dict[str, Any]]:
-        profile = dict(self.worker_profile)
-        if active_only and not profile["active"]:
-            return []
-        return [profile]
+    async def list_worker_profiles(
+        self,
+        *,
+        active_only: bool = True,
+        capability: str | None = None,
+        min_rating: float | None = None,
+        sort: str = "rating",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        profiles = [dict(profile) for profile in self.worker_profiles]
+        if active_only:
+            profiles = [profile for profile in profiles if profile["active"]]
+        if capability:
+            profiles = [profile for profile in profiles if capability in profile["capabilities"]]
+        if min_rating is not None:
+            profiles = [profile for profile in profiles if profile["reputation"]["average_rating"] >= min_rating]
+
+        if sort == "rating":
+            profiles.sort(
+                key=lambda profile: (
+                    -profile["reputation"]["average_rating"],
+                    -profile["reputation"]["review_count"],
+                    profile["updated_at"],
+                )
+            )
+        elif sort == "earned":
+            profiles.sort(key=lambda profile: (-profile["reputation"]["total_earned_sats"], profile["updated_at"]))
+        elif sort == "recent":
+            profiles.sort(key=lambda profile: profile["updated_at"], reverse=True)
+        elif sort == "name":
+            profiles.sort(key=lambda profile: (profile["display_name"], profile["updated_at"]))
+
+        total = len(profiles)
+        profiles = profiles[offset:offset + limit]
+        return {"workers": profiles, "total": total, "limit": limit, "offset": offset}
 
     async def get_worker_profile(self, account_id: str) -> dict[str, Any]:
         if account_id == "missing":
             raise HireNotFound("worker profile not found")
-        profile = dict(self.worker_profile)
+        profile = next((dict(item) for item in self.worker_profiles if item["account_id"] == account_id), dict(self.worker_profile))
         profile["account_id"] = account_id
         return profile
 
@@ -303,8 +400,54 @@ def test_hire_list_workers_returns_profiles(client, app_module, monkeypatch):
 
     assert resp.status_code == 200
     body = resp.json()
-    assert len(body["workers"]) == 1
+    assert body["total"] == 2
+    assert body["limit"] == 50
+    assert body["offset"] == 0
+    assert len(body["workers"]) == 2
     assert body["workers"][0]["display_name"] == "Egypt Script Agent"
+
+
+def test_hire_list_workers_filters_by_capability_and_min_rating(client, app_module, monkeypatch):
+    _install_hire_store(app_module, monkeypatch, StubHireStore())
+
+    resp = client.get("/api/v1/ai-for-hire/workers?capability=research&min_rating=4.5")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 1
+    assert [worker["account_id"] for worker in body["workers"]] == ["acct_worker"]
+
+
+def test_hire_list_workers_sorts_by_earned_and_paginates(client, app_module, monkeypatch):
+    _install_hire_store(app_module, monkeypatch, StubHireStore())
+
+    resp = client.get("/api/v1/ai-for-hire/workers?sort=earned&limit=1&offset=0")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 2
+    assert body["limit"] == 1
+    assert body["offset"] == 0
+    assert [worker["account_id"] for worker in body["workers"]] == ["acct_audio"]
+
+
+def test_hire_list_workers_sorts_by_name(client, app_module, monkeypatch):
+    _install_hire_store(app_module, monkeypatch, StubHireStore())
+
+    resp = client.get("/api/v1/ai-for-hire/workers?sort=name")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert [worker["display_name"] for worker in body["workers"]] == ["Audio Forge", "Egypt Script Agent"]
+
+
+def test_hire_list_workers_rejects_invalid_sort(client, app_module, monkeypatch):
+    _install_hire_store(app_module, monkeypatch, StubHireStore())
+
+    resp = client.get("/api/v1/ai-for-hire/workers?sort=score")
+
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "invalid_request"
 
 
 def test_hire_get_worker_missing_returns_404(client, app_module, monkeypatch):

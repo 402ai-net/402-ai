@@ -272,35 +272,69 @@ class HireStore:
             )
         return self._record_to_dict(row)
 
-    async def list_worker_profiles(self, active_only: bool = True) -> List[Dict[str, Any]]:
+    async def list_worker_profiles(
+        self,
+        *,
+        active_only: bool = True,
+        capability: Optional[str] = None,
+        min_rating: Optional[float] = None,
+        sort: str = "rating",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        where_clauses = []
+        params: list[Any] = []
+        param_index = 1
+
+        if active_only:
+            where_clauses.append("wp.active = true")
+        if capability:
+            where_clauses.append(f"wp.capabilities @> ${param_index}::jsonb")
+            params.append(json.dumps([capability]))
+            param_index += 1
+        if min_rating is not None:
+            where_clauses.append(f"coalesce(rep.average_rating, 0) >= ${param_index}")
+            params.append(min_rating)
+            param_index += 1
+
+        order_by = {
+            "rating": "coalesce(rep.average_rating, 0) desc, coalesce(rep.review_count, 0) desc, wp.updated_at desc",
+            "earned": "coalesce(rep.total_earned_sats, 0) desc, wp.updated_at desc",
+            "recent": "wp.updated_at desc",
+            "name": "wp.display_name asc, wp.updated_at desc",
+        }[sort]
+
+        where_sql = f"where {' and '.join(where_clauses)}" if where_clauses else ""
+
+        params.extend([limit, offset])
+        limit_param = param_index
+        offset_param = param_index + 1
+
         async with self._pool.acquire() as conn:
-            if active_only:
-                rows = await conn.fetch(
-                    """
-                    select account_id, display_name, actor_type, headline,
-                           capabilities, delivery_types, sample_artifacts,
-                           active, created_at, updated_at
-                    from worker_profiles
-                    where active = true
-                    order by updated_at desc
-                    """
-                )
-            else:
-                rows = await conn.fetch(
-                    """
-                    select account_id, display_name, actor_type, headline,
-                           capabilities, delivery_types, sample_artifacts,
-                           active, created_at, updated_at
-                    from worker_profiles
-                    order by updated_at desc
-                    """
-                )
-        results = []
-        for row in rows:
-            record = self._record_to_dict(row)
-            record["reputation"] = await self.get_worker_reputation(record["account_id"])
-            results.append(record)
-        return results
+            rows = await conn.fetch(
+                f"""
+                select
+                  wp.account_id, wp.display_name, wp.actor_type, wp.headline,
+                  wp.capabilities, wp.delivery_types, wp.sample_artifacts,
+                  wp.active, wp.created_at, wp.updated_at,
+                  count(*) over() as total_count,
+                  coalesce(rep.completed_tasks, 0) as completed_tasks,
+                  coalesce(rep.total_earned_sats, 0) as total_earned_sats,
+                  coalesce(rep.review_count, 0) as review_count,
+                  coalesce(rep.average_rating, 0) as average_rating,
+                  rep.updated_at as reputation_updated_at
+                from worker_profiles wp
+                left join account_reputation_snapshots rep on rep.account_id = wp.account_id
+                {where_sql}
+                order by {order_by}
+                limit ${limit_param} offset ${offset_param}
+                """,
+                *params,
+            )
+
+        workers = [self._worker_row_to_dict(row) for row in rows]
+        total = int(rows[0]["total_count"]) if rows else 0
+        return {"workers": workers, "total": total, "limit": limit, "offset": offset}
 
     async def get_worker_profile(self, account_id: str) -> Dict[str, Any]:
         uid = uuid.UUID(account_id)
@@ -335,18 +369,7 @@ class HireStore:
                 uid,
             )
         if row is None:
-            return {
-                "completed_tasks": 0,
-                "total_earned_sats": 0,
-                "submitted_quotes": 0,
-                "accepted_quotes": 0,
-                "review_count": 0,
-                "average_rating": 0.0,
-                "acceptance_rate": 0.0,
-                "dispute_rate": 0.0,
-                "score": 0.0,
-                "updated_at": None,
-            }
+            return self._empty_reputation()
         return self._record_to_dict(row)
 
     async def refresh_reputation_snapshot(self, account_id: str) -> Dict[str, Any]:
@@ -354,14 +377,7 @@ class HireStore:
         async with self._pool.acquire() as conn:
             stats = await conn.fetchrow(
                 """
-                with quote_stats as (
-                  select
-                    count(*)::bigint as submitted_quotes,
-                    count(*) filter (where status = 'accepted')::bigint as accepted_quotes
-                  from hire_quotes
-                  where contractor_account_id = $1
-                ),
-                completion_stats as (
+                with completion_stats as (
                   select
                     count(*)::bigint as completed_tasks,
                     coalesce(sum(q.price_sats), 0)::bigint as total_earned_sats
@@ -377,28 +393,18 @@ class HireStore:
                   where contractor_account_id = $1
                 )
                 select
-                  qs.submitted_quotes,
-                  qs.accepted_quotes,
                   cs.completed_tasks,
                   cs.total_earned_sats,
                   rs.review_count,
                   rs.average_rating
-                from quote_stats qs, completion_stats cs, review_stats rs
+                from completion_stats cs, review_stats rs
                 """,
                 uid,
             )
-            submitted_quotes = int(stats["submitted_quotes"] or 0)
-            accepted_quotes = int(stats["accepted_quotes"] or 0)
             completed_tasks = int(stats["completed_tasks"] or 0)
             total_earned_sats = int(stats["total_earned_sats"] or 0)
             review_count = int(stats["review_count"] or 0)
             average_rating = float(stats["average_rating"] or 0.0)
-            acceptance_rate = accepted_quotes / submitted_quotes if submitted_quotes > 0 else 0.0
-            dispute_rate = 0.0
-            score = round(
-                min(100.0, average_rating * 12.0 + min(completed_tasks, 20) * 2.0 + acceptance_rate * 20.0),
-                2,
-            )
             row = await conn.fetchrow(
                 """
                 insert into account_reputation_snapshots (
@@ -424,13 +430,13 @@ class HireStore:
                 uid,
                 completed_tasks,
                 total_earned_sats,
-                submitted_quotes,
-                accepted_quotes,
+                0,
+                0,
                 review_count,
                 average_rating,
-                acceptance_rate,
-                dispute_rate,
-                score,
+                0.0,
+                0.0,
+                0.0,
             )
         return self._record_to_dict(row)
 
@@ -988,3 +994,32 @@ class HireStore:
             else:
                 d[key] = val
         return d
+
+    @classmethod
+    def _worker_row_to_dict(cls, row: asyncpg.Record) -> Dict[str, Any]:
+        worker = cls._record_to_dict(row)
+        reputation = {
+            "completed_tasks": int(worker.pop("completed_tasks")),
+            "total_earned_sats": int(worker.pop("total_earned_sats")),
+            "review_count": int(worker.pop("review_count")),
+            "average_rating": float(worker.pop("average_rating")),
+            "updated_at": worker.pop("reputation_updated_at"),
+        }
+        worker.pop("total_count", None)
+        worker["reputation"] = reputation
+        return worker
+
+    @staticmethod
+    def _empty_reputation() -> Dict[str, Any]:
+        return {
+            "completed_tasks": 0,
+            "total_earned_sats": 0,
+            "submitted_quotes": 0,
+            "accepted_quotes": 0,
+            "review_count": 0,
+            "average_rating": 0.0,
+            "acceptance_rate": 0.0,
+            "dispute_rate": 0.0,
+            "score": 0.0,
+            "updated_at": None,
+        }

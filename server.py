@@ -2393,8 +2393,37 @@ async def hire_list_workers(request: Request) -> Response:
         return _build_error(503, "hire_unavailable", "AI for Hire is not available")
 
     active_only = request.query_params.get("all", "").strip().lower() not in {"1", "true", "yes"}
-    workers = await store.list_worker_profiles(active_only=active_only)
-    return JSONResponse({"workers": workers})
+    capability = request.query_params.get("capability", "").strip() or None
+
+    min_rating_raw = request.query_params.get("min_rating")
+    try:
+        min_rating = float(min_rating_raw) if min_rating_raw is not None else None
+    except ValueError:
+        return _build_error(400, "invalid_request", "min_rating must be a number")
+
+    sort = (request.query_params.get("sort", "rating").strip().lower() or "rating")
+    if sort not in {"rating", "earned", "recent", "name"}:
+        return _build_error(400, "invalid_request", "sort must be one of: rating, earned, recent, name")
+
+    limit_raw = request.query_params.get("limit", "50")
+    offset_raw = request.query_params.get("offset", "0")
+    try:
+        limit = int(limit_raw)
+        offset = int(offset_raw)
+    except ValueError:
+        return _build_error(400, "invalid_request", "limit and offset must be integers")
+    if limit < 0 or offset < 0:
+        return _build_error(400, "invalid_request", "limit and offset must be >= 0")
+
+    result = await store.list_worker_profiles(
+        active_only=active_only,
+        capability=capability,
+        min_rating=min_rating,
+        sort=sort,
+        limit=limit,
+        offset=offset,
+    )
+    return JSONResponse(result)
 
 
 @app.get("/api/v1/ai-for-hire/workers/{account_id}")
