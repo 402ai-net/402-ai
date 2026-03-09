@@ -484,6 +484,10 @@ def _resolve_token(request: Request) -> Optional[str]:
         bearer_value = auth[7:].strip()
         if bearer_value.startswith("abl_"):
             return bearer_value
+    # Cookie fallback for browser sessions
+    cookie_token = request.cookies.get("abl_token", "").strip()
+    if cookie_token:
+        return cookie_token
     return None
 
 
@@ -1439,11 +1443,20 @@ async def topup_status(request: Request, payment_hash: str) -> Response:
     except (TopupInvalidPayment, RuntimeError):
         return JSONResponse({"status": "pending"})
 
-    return JSONResponse({
+    response = JSONResponse({
         "status": "paid",
         "token": claim.token,
         "balance_sats": claim.balance_sats,
     })
+    response.set_cookie(
+        key="abl_token",
+        value=claim.token,
+        path="/",
+        samesite="strict",
+        secure=True,
+        max_age=31536000,
+    )
+    return response
 
 
 # ── SideShift swap endpoints ────────────────────────────────────
@@ -1926,7 +1939,7 @@ async def hire_create_task(request: Request) -> Response:
     except RuntimeError:
         return _build_error(503, "hire_unavailable", "AI for Hire is not available")
 
-    auth, err = await _hire_require_paid(request, price_sats=50, description="post_task")
+    auth, err = await _hire_require_paid(request, price_sats=10, description="post_task")
     if err:
         return err
     if not auth.account_id:

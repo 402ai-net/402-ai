@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
 import { useTasks, useTaskDetail } from '../hooks/useTasks';
+import CreateTaskForm from '../components/CreateTaskForm';
 
 const STATUS_FILTERS = [
   { value: '', label: 'All' },
@@ -163,13 +164,14 @@ export default function AIForHire() {
         </p>
       </div>
 
-      <div>
+      <div className="flex gap-2 items-center">
+        <CreateTaskForm />
         <Link
           to="/doc#ai-for-hire"
-          className="btn-primary"
+          className="btn-secondary"
           style={{ fontSize: '0.85rem' }}
         >
-          View API docs
+          API docs
         </Link>
       </div>
 
