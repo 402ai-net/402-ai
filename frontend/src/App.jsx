@@ -7,6 +7,7 @@ import AIForHire from './pages/AIForHire';
 import Catalog from './pages/Catalog';
 import TaskDetail from './pages/TaskDetail';
 import Topup from './pages/Topup';
+import IntentPage from './pages/IntentPage';
 
 function Layout() {
   const location = useLocation();
@@ -32,6 +33,11 @@ export default function App() {
         <Route path="/ai-for-hire" element={<AIForHire />} />
         <Route path="/ai-for-hire/tasks/:id" element={<TaskDetail />} />
         <Route path="/topup" element={<Topup />} />
+        <Route path="/pay-openai-api-with-bitcoin" element={<IntentPage path="/pay-openai-api-with-bitcoin" />} />
+        <Route path="/pay-openai-api-with-crypto" element={<IntentPage path="/pay-openai-api-with-crypto" />} />
+        <Route path="/pay-openai-api-with-sats" element={<IntentPage path="/pay-openai-api-with-sats" />} />
+        <Route path="/openai-api-without-credit-card" element={<IntentPage path="/openai-api-without-credit-card" />} />
+        <Route path="/pay-claude-api-with-crypto" element={<IntentPage path="/pay-claude-api-with-crypto" />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

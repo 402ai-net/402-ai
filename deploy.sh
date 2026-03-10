@@ -89,6 +89,48 @@ need_cmd() {
   fi
 }
 
+with_lock_dir() {
+  local lock_dir="$1"
+  shift
+
+  while ! mkdir "$lock_dir" 2>/dev/null; do
+    echo "Waiting for lock: $lock_dir"
+    sleep 1
+  done
+
+  local cleanup_cmd="rmdir '$lock_dir' >/dev/null 2>&1 || true"
+  trap "$cleanup_cmd" RETURN
+  "$@"
+  trap - RETURN
+  rmdir "$lock_dir" >/dev/null 2>&1 || true
+}
+
+build_frontend_bundle() {
+  local frontend_dir="$ROOT_DIR/frontend"
+  local lock_dir="$ROOT_DIR/.frontend-build.lock"
+
+  if [[ ! -d "$frontend_dir" ]]; then
+    return 0
+  fi
+
+  need_cmd npm
+  echo "Building frontend bundle"
+
+  _build_frontend_bundle_inner() {
+    (
+      cd "$frontend_dir"
+      if ! npm ci; then
+        echo "npm ci failed, clearing frontend/node_modules and retrying once"
+        rm -rf node_modules
+        npm ci
+      fi
+      npm run build
+    )
+  }
+
+  with_lock_dir "$lock_dir" _build_frontend_bundle_inner
+}
+
 ssh_run() {
   local host="$1"
   local remote_cmd="$2"
@@ -100,8 +142,11 @@ rsync_run() {
   local target_dir="$2"
 
   local -a excludes=(
+    --delete-after
+    --delete-excluded
     --exclude ".git"
-    --exclude "__pycache__"
+    --exclude "__pycache__/"
+    --exclude "**/__pycache__/"
     --exclude ".venv"
     --exclude "venv"
     --exclude "frontend/node_modules"
@@ -121,10 +166,7 @@ deploy_local() {
   need_cmd python3
   local port="${PORT:-3000}"
 
-  if [[ -d "frontend" ]]; then
-    need_cmd npm
-    npm --prefix frontend run build >/dev/null
-  fi
+  build_frontend_bundle >/dev/null
 
   if [[ ! -d "venv" ]]; then
     python3 -m venv venv
@@ -151,15 +193,7 @@ deploy_remote() {
 
   echo "─── deploying to $env ($T_DOMAIN via $T_HOST) ───"
 
-  if [[ -d "frontend" ]]; then
-    need_cmd npm
-    echo "Building frontend bundle"
-    (
-      cd frontend
-      npm ci
-      npm run build
-    )
-  fi
+  build_frontend_bundle
 
   echo "Syncing code to $T_HOST:$T_DIR"
   rsync_run "$T_HOST" "$T_DIR"

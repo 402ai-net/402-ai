@@ -5,6 +5,11 @@ export const FAQ_ITEMS = [
       'You can use a paid preimage once by re-sending your request with L402 authorization.',
   },
   {
+    question: 'How are variable-cost L402 requests priced?',
+    answer:
+      'They use a conservative estimate based on the current input plus requested max tokens, or the model default output cap if you omit it. The L402 path settles once against that estimate.',
+  },
+  {
     question: 'Do you support prepaid balance?',
     answer:
       'Yes. Use POST /api/v1/topup, pay invoice, then POST /api/v1/topup/claim to get a Bearer token with balance_sats.',
@@ -38,7 +43,7 @@ export const FAQ_ITEMS = [
     answer: 'Upstream rate limits apply and are passed through.',
   },
   {
-    question: 'How does AI for Hire escrow work?',
+    question: 'How does Task Marketplace escrow work?',
     answer:
       'When a buyer accepts a quote, the task budget is locked in escrow. The contractor delivers work, and the buyer confirms to release payment. If there\'s a dispute, funds stay in escrow until resolved.',
   },

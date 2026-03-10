@@ -8,7 +8,7 @@ export default function FlowDiagram({ detailed = false }) {
           <p>
             <span className="inline-code">POST /api/v1/&lt;endpoint&gt;</span>
             <br />
-            Use a prepaid token for variable-cost endpoints.
+            Use a bearer token for any endpoint. Paid endpoints can also start with an L402 challenge when called without a token.
           </p>
         </div>
         <div className="flow-arrow" aria-hidden>
@@ -32,16 +32,17 @@ export default function FlowDiagram({ detailed = false }) {
           <p>
             Estimates are debited before execution.
             <br />
-            Usage-based requests refund deltas after settlement.
+            Usage-based requests reconcile deltas after settlement.
           </p>
         </div>
       </div>
 
       {detailed ? (
         <div className="preimage-callout">
-          <strong>L402 support remains available.</strong> Deterministic endpoints can still use
+          <strong>All paid endpoints can start with L402 or token balance.</strong>
+          Variable-cost L402 calls settle against a conservative estimate based on current input plus the requested or default output cap, with no post-response refund. If a funded token is present it is used first; token-backed variable-cost calls reconcile against actual usage after the response returns. Retry paid calls with
           <span className="inline-code"> Authorization: L402 {'<macaroon>:<preimage>'}</span>.
-          Variable-cost endpoints require prepaid token settlement.
+          If a token is present but underfunded, the current API returns <span className="inline-code">insufficient_balance</span>; refill the same token and retry.
         </div>
       ) : null}
     </div>

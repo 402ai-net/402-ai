@@ -14,10 +14,11 @@ export async function prerender(data) {
   );
 
   const { helmet } = helmetContext;
+  const helmetTitle = helmet?.title?.toString() || '';
 
   const head = {
     lang: 'en',
-    title: helmet?.title?.toString()?.replace(/<\/?title>/g, '') || 'AI for Hire',
+    title: helmetTitle.replace(/<\/?title[^>]*>/g, '').trim() || '402ai.net',
     elements: new Set(),
   };
 

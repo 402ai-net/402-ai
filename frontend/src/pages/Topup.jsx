@@ -68,6 +68,33 @@ function formatUsdMicros(micros) {
   return `$${(num / 1_000_000).toFixed(2)}`;
 }
 
+function buildQuickStartSnippets(token) {
+  return {
+    curl: `API="https://402ai.net"
+TOKEN="${token}"
+
+curl -sS -X POST "$API/api/v1/chat/completions" \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer $TOKEN" \\
+  -d '{
+    "model":"gpt-4o-mini",
+    "messages":[{"role":"user","content":"Reply with exactly: hello"}]
+  }' | jq .`,
+    python: `from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://402ai.net/api/v1",
+    api_key="${token}",
+)
+
+resp = client.chat.completions.create(
+    model="gpt-4o-mini",
+    messages=[{"role": "user", "content": "Reply with exactly: hello"}],
+)
+print(resp.choices[0].message.content)`,
+  };
+}
+
 /* ── Step 1: Amount form ──────────────────────────────── */
 
 function AmountForm({ onInvoice, onSwap }) {
@@ -534,6 +561,7 @@ function SwapDepositView({ swap, onClaim, onBack }) {
 
 function TokenResult({ result, onAgain }) {
   const [copied, setCopied] = useState(false);
+  const snippets = buildQuickStartSnippets(result.token);
 
   useEffect(() => {
     if (result.token) localStorage.setItem(TOKEN_KEY, result.token);
@@ -561,14 +589,52 @@ function TokenResult({ result, onAgain }) {
       </div>
 
       <div className="preimage-callout" style={{ marginTop: '1rem' }}>
-        <strong>Save this token.</strong> Use it as{' '}
-        <code className="inline-code">Authorization: Bearer {result.token}</code> when calling the API.
-        It has been saved to this browser automatically.
+        <strong>Token ready.</strong> It has been saved to this browser. Use it as <span className="inline-code">Authorization: Bearer {result.token}</span> for API calls or <span className="inline-code">X-Token: {result.token}</span> for marketplace/account actions.
       </div>
 
-      <button className="btn-primary topup-submit" style={{ marginTop: '1.5rem' }} onClick={onAgain}>
-        Top up again
-      </button>
+      <div className="grid md:grid-cols-2 gap-4" style={{ marginTop: '1.5rem' }}>
+        <div className="feature-card">
+          <h3>Next Step for Humans</h3>
+          <p>Use the token with any OpenAI-compatible client or run the test call below.</p>
+          <div className="home-cta-row">
+            <a className="btn-primary" href="/catalog">Browse Models</a>
+            <a className="btn-secondary" href="/doc">Read the Guide</a>
+          </div>
+        </div>
+        <div className="feature-card">
+          <h3>Next Step for Agents</h3>
+          <p>Discover routes and payment modes via the machine-readable surfaces, then reuse this token for authenticated calls.</p>
+          <div className="home-path-list">
+            <span className="pill">/llms.txt</span>
+            <span className="pill">/llms-full.txt</span>
+            <span className="pill">/openapi.json</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="topup-result-snippets">
+        <div className="code-card">
+          <div className="code-head">
+            <span>Test with curl</span>
+          </div>
+          <pre>{snippets.curl}</pre>
+        </div>
+        <div className="code-card">
+          <div className="code-head">
+            <span>Use with Python SDK</span>
+          </div>
+          <pre>{snippets.python}</pre>
+        </div>
+      </div>
+
+      <div className="home-cta-row" style={{ marginTop: '1.5rem' }}>
+        <button className="btn-primary topup-submit" onClick={onAgain}>
+          Top up again
+        </button>
+        <a className="btn-secondary" href="/ai-for-hire">
+          Open Marketplace
+        </a>
+      </div>
     </div>
   );
 }
@@ -607,7 +673,7 @@ export default function Topup() {
     <>
       <header className="page-header">
         <h1>Top Up</h1>
-        <p>Fund your account with Lightning or any supported cryptocurrency.</p>
+        <p>Fund a reusable token for API calls and marketplace identity with Lightning or any supported cryptocurrency.</p>
       </header>
 
       {step === 1 && <AmountForm onInvoice={handleInvoice} onSwap={handleSwap} />}

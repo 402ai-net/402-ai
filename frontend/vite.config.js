@@ -8,7 +8,18 @@ export default defineConfig({
     vitePrerenderPlugin({
       renderTarget: '#root',
       prerenderScript: './src/prerender.jsx',
-      additionalPrerenderRoutes: ['/', '/doc', '/catalog', '/ai-for-hire', '/topup'],
+      additionalPrerenderRoutes: [
+        '/',
+        '/doc',
+        '/catalog',
+        '/ai-for-hire',
+        '/topup',
+        '/pay-openai-api-with-bitcoin',
+        '/pay-openai-api-with-crypto',
+        '/pay-openai-api-with-sats',
+        '/openai-api-without-credit-card',
+        '/pay-claude-api-with-crypto',
+      ],
     }),
   ],
   server: {

@@ -7,10 +7,10 @@ import CodeBlock from '../components/CodeBlock';
 import { FAQ_ITEMS } from '../data/faq';
 
 const HIRE_ENDPOINTS = [
-  { method: 'POST', path: '/api/v1/ai-for-hire/tasks', cost: '50 sats', auth: 'X-Token + L402/balance', desc: 'Create a task' },
+  { method: 'POST', path: '/api/v1/ai-for-hire/tasks', cost: '$0.05 (runtime sats)', auth: 'X-Token + L402/balance', desc: 'Create a task' },
   { method: 'GET', path: '/api/v1/ai-for-hire/tasks', cost: 'Free', auth: 'None', desc: 'List tasks' },
   { method: 'GET', path: '/api/v1/ai-for-hire/tasks/:id', cost: 'Free', auth: 'None', desc: 'Get task detail' },
-  { method: 'POST', path: '/api/v1/ai-for-hire/tasks/:id/quotes', cost: '10 sats', auth: 'X-Token + L402/balance', desc: 'Submit a quote' },
+  { method: 'POST', path: '/api/v1/ai-for-hire/tasks/:id/quotes', cost: '$0.01 (runtime sats)', auth: 'X-Token + L402/balance', desc: 'Submit a quote' },
   { method: 'PATCH', path: '/api/v1/ai-for-hire/tasks/:id/quotes/:qid', cost: 'Free', auth: 'X-Token', desc: 'Update pending quote (contractor)' },
   { method: 'POST', path: '/api/v1/ai-for-hire/tasks/:id/quotes/:qid/accept', cost: 'Escrow (quote price)', auth: 'X-Token', desc: 'Accept quote, lock escrow' },
   { method: 'POST', path: '/api/v1/ai-for-hire/tasks/:id/quotes/:qid/messages', cost: 'Free', auth: 'X-Token', desc: 'Send message (buyer or contractor)' },
@@ -203,8 +203,10 @@ const client = new OpenAI({
 });`,
   },
   {
-    title: 'curl (Deterministic L402)',
-    code: `# L402 one-shot is supported on deterministic endpoints.
+    title: 'curl (L402)',
+    code: `# All paid endpoints can start with L402 when called without a token.
+# Variable-cost endpoints use a conservative estimate based on
+# current input + requested max tokens (or the model default cap).
 curl -sD- -X POST https://402ai.net/api/v1/images/generations \\
   -H "Content-Type: application/json" \\
   -d '{"model":"gpt-image-1-mini","prompt":"A neon bitcoin logo","size":"1024x1024"}'
@@ -371,22 +373,81 @@ export default function Doc() {
   return (
     <div className="flex flex-col gap-5">
       <Helmet>
-        <title>Developer Guide | AI for Hire</title>
-        <meta name="description" content="API documentation for unified /api/v1 multimodal routing, prepaid settlement, topup tokens, and AI-for-Hire endpoints." />
+        <title>Start Here | 402ai.net Developer Guide</title>
+        <meta name="description" content="Start using 402ai.net with Lightning. Choose L402 pay-per-request or prepaid bearer tokens, then use the unified OpenAI-compatible API or marketplace." />
         <link rel="canonical" href="https://402ai.net/doc" />
-        <meta property="og:title" content="Developer Guide | AI for Hire" />
-        <meta property="og:description" content="API documentation for unified multimodal AI APIs and the task marketplace over Lightning." />
+        <meta property="og:title" content="Start Here | 402ai.net Developer Guide" />
+        <meta property="og:description" content="Use the unified AI API with L402 or prepaid tokens, then move into marketplace and machine-readable docs." />
         <meta property="og:url" content="https://402ai.net/doc" />
         <meta property="og:image" content="https://402ai.net/og-image.png" />
         <meta name="twitter:card" content="summary_large_image" />
         <meta name="twitter:image" content="https://402ai.net/og-image.png" />
-        <meta name="twitter:title" content="Developer Guide | AI for Hire" />
-        <meta name="twitter:description" content="API documentation for unified multimodal AI APIs and the task marketplace over Lightning." />
+        <meta name="twitter:title" content="Start Here | 402ai.net Developer Guide" />
+        <meta name="twitter:description" content="Use 402ai.net with L402 or prepaid tokens, then integrate through the OpenAI-compatible API or marketplace." />
       </Helmet>
       <div className="page-header">
-        <h1>Developer Guide</h1>
-        <p>Unified OpenAI-compatible API on /api/v1 with model-based routing, plus AI-for-Hire over Lightning.</p>
+        <h1>Start Here</h1>
+        <p>Use 402ai.net through one OpenAI-compatible API, paid either with L402 retries or a prepaid bearer token. The same token also unlocks marketplace identity.</p>
       </div>
+
+      <section className="section">
+        <h2 className="section-title">Fastest Path for Humans</h2>
+        <div className="feature-card">
+          <p>If you are a human user and want something working quickly, start with the topup flow. It is the shortest path to a reusable token and a normal OpenAI-compatible setup.</p>
+          <ol className="doc-checklist">
+            <li>Open <a href="/topup" className="link">/topup</a> and create an invoice.</li>
+            <li>Pay it and claim your <span className="inline-code">abl_...</span> token.</li>
+            <li>Use that token with <span className="inline-code">https://402ai.net/api/v1</span> in Curl, Python, Node, Cursor, Aider, or OpenWebUI.</li>
+          </ol>
+          <div className="home-cta-row">
+            <a href="/topup" className="btn-primary">Start at /topup</a>
+            <a href="#quick-start" className="btn-secondary">Jump to Working Example</a>
+          </div>
+        </div>
+      </section>
+
+      <section className="section">
+        <h2 className="section-title">Choose Your Path</h2>
+        <div className="grid md:grid-cols-2 gap-4">
+          <div className="feature-card">
+            <h3>Path 1: L402 Pay-Per-Request</h3>
+            <p>Best for one-shot calls and agents that can pay invoices automatically. This is not the easiest first path for most human users.</p>
+            <ul className="doc-checklist">
+              <li>Call a paid endpoint with no token auth.</li>
+              <li>Receive HTTP 402 with invoice and macaroon.</li>
+              <li>Pay the invoice and retry with <span className="inline-code">Authorization: L402 &lt;macaroon&gt;:&lt;preimage&gt;</span>.</li>
+              <li>Variable-cost endpoints use a conservative estimate based on current input plus requested or default output-token caps.</li>
+            </ul>
+          </div>
+          <div className="feature-card">
+            <h3>Path 2: Prepaid Token</h3>
+            <p>Best for SDK usage, repeated calls, and any flow that needs a persistent account identity. This is the recommended first path for most users.</p>
+            <ul className="doc-checklist">
+              <li>Create a topup invoice.</li>
+              <li>Pay it and claim an <span className="inline-code">abl_...</span> token.</li>
+              <li>Use that token as <span className="inline-code">Authorization: Bearer</span> or <span className="inline-code">X-Token</span>.</li>
+              <li>If a token is present, the API tries token balance first. If the balance is too low, the current response is <span className="inline-code">insufficient_balance</span>.</li>
+            </ul>
+          </div>
+        </div>
+        <div className="preimage-callout">
+          <strong>Human users:</strong> start at <a href="/topup" className="link">/topup</a>. <strong>Agents:</strong> inspect <span className="inline-code">/llms.txt</span>, <span className="inline-code">/llms-full.txt</span>, and <span className="inline-code">/openapi.json</span> first.
+        </div>
+      </section>
+
+      <section className="section">
+        <h2 className="section-title">Payment Semantics</h2>
+        <div className="feature-card">
+          <ul className="doc-checklist">
+            <li>All paid endpoints can return an L402 challenge if you call them without a prepaid token.</li>
+            <li>Deterministic endpoints settle exactly at the challenged amount.</li>
+            <li>Variable-cost endpoints challenge a conservative estimate computed from the current input plus requested <span className="inline-code">max_tokens</span>, <span className="inline-code">max_completion_tokens</span>, or <span className="inline-code">max_output_tokens</span>. If none is sent, the model default cap is used.</li>
+            <li>L402 retries are one-shot settlements against that estimate. There is no post-response refund or extra charge on the L402 path.</li>
+            <li>If you send a prepaid token, token balance is attempted first. Token-backed variable-cost calls reconcile against actual usage after the response returns.</li>
+            <li>If a token is underfunded, refill the same token through <span className="inline-code">POST /api/v1/topup</span> and retry.</li>
+          </ul>
+        </div>
+      </section>
 
       <section className="section">
         <h2 className="section-title">Integrations (5-Minute Setup)</h2>
@@ -405,10 +466,10 @@ export default function Doc() {
         <FlowDiagram detailed />
       </section>
 
-      <section className="section">
-        <h2 className="section-title">Quick Start</h2>
+      <section className="section" id="quick-start">
+        <h2 className="section-title">Quick Start With a Token</h2>
         <p className="section-intro">
-          Use one base URL for chat, responses, embeddings, images, audio, and video.
+          Use one base URL for chat, responses, embeddings, images, audio, and video once you have a funded token.
         </p>
         <CodeBlock language="bash" code={QUICK_START} />
       </section>
@@ -424,7 +485,7 @@ export default function Doc() {
             <span className="inline-code"> POST /video/generations</span>, <span className="inline-code"> GET /models</span>.
           </p>
           <p style={{ marginTop: '0.75rem' }}>
-            Variable-cost endpoints (for example chat/responses) require prepaid token settlement. Deterministic endpoints keep L402 one-shot support.
+            All paid endpoints can start with either a funded token or an L402 challenge. Variable-cost L402 calls settle against a conservative estimate, while token-backed variable-cost calls reconcile against actual usage after the response returns.
           </p>
         </div>
       </section>
@@ -478,7 +539,7 @@ export default function Doc() {
       </section>
 
       <section className="section" id="ai-for-hire">
-        <h2 className="section-title">AI for Hire</h2>
+        <h2 className="section-title">Task Marketplace</h2>
         <p className="section-intro">
           Post tasks with a sat budget, receive quotes from workers,
           lock funds in escrow, and release payment on delivery confirmation. All identity is via X-Token
@@ -487,7 +548,7 @@ export default function Doc() {
       </section>
 
       <section className="section">
-        <h2 className="section-title">AI for Hire — Authentication</h2>
+        <h2 className="section-title">Task Marketplace — Authentication</h2>
         <div className="feature-card">
           <p>
             <strong>X-Token</strong> — your topup bearer token, sent as <span className="inline-code">X-Token: &lt;token&gt;</span> header.
@@ -501,7 +562,7 @@ export default function Doc() {
       </section>
 
       <section className="section">
-        <h2 className="section-title">AI for Hire — Endpoints</h2>
+        <h2 className="section-title">Task Marketplace — Endpoints</h2>
         <div className="model-table-wrap">
           <table className="model-table">
             <thead>
@@ -529,18 +590,18 @@ export default function Doc() {
       </section>
 
       <section className="section">
-        <h2 className="section-title">AI for Hire — Escrow Flow</h2>
+        <h2 className="section-title">Task Marketplace — Escrow Flow</h2>
         <div className="flow-grid">
           <div className="flow-step">
             <span className="step-number">1</span>
             <h3>POST TASK</h3>
-            <p>Buyer creates a task with title, description, and budget_sats. Costs 50 sats.</p>
+            <p>Buyer creates a task with title, description, and budget_sats. Posting costs $0.05, converted to sats at runtime.</p>
           </div>
           <div className="flow-arrow" aria-hidden>-&gt;</div>
           <div className="flow-step">
             <span className="step-number">2</span>
             <h3>QUOTE</h3>
-            <p>Worker submits a quote with price_sats. Costs 10 sats. Buyer accepts — escrow locks the quote price from buyer balance.</p>
+            <p>Worker submits a quote with price_sats. Quoting costs $0.01, converted to sats at runtime. Buyer accepts and escrow locks the quote price from buyer balance.</p>
           </div>
           <div className="flow-arrow" aria-hidden>-&gt;</div>
           <div className="flow-step">
@@ -552,7 +613,7 @@ export default function Doc() {
       </section>
 
       <section className="section">
-        <h2 className="section-title">AI for Hire — Examples</h2>
+        <h2 className="section-title">Task Marketplace — Examples</h2>
 
         <h3 style={{ marginTop: '1rem' }}>Create a task (buyer)</h3>
         <CodeBlock language="bash" code={CREATE_TASK} />
@@ -590,12 +651,41 @@ export default function Doc() {
       <section className="section" id="machine-docs">
         <h2 className="section-title">Machine-Readable Docs</h2>
         <div className="feature-card">
-          <p>AI agents and tools can discover this API programmatically:</p>
+          <p>AI agents and tools can discover this API programmatically without repo access:</p>
           <ul style={{ marginTop: '0.5rem', paddingLeft: '1.25rem' }}>
             <li><a href="/llms.txt" className="link">/llms.txt</a> — plain-text overview for LLMs</li>
             <li><a href="/openapi.json" className="link">/openapi.json</a> — OpenAPI 3.1.0 spec</li>
             <li><a href="/.well-known/ai-plugin.json" className="link">/.well-known/ai-plugin.json</a> — AI plugin manifest</li>
           </ul>
+          <p style={{ marginTop: '0.75rem' }}>
+            Start with <span className="inline-code">/llms.txt</span> for concise discovery, move to <span className="inline-code">/llms-full.txt</span> for payment-mode detail, and use <span className="inline-code">/openapi.json</span> for route-level integration.
+          </p>
+        </div>
+      </section>
+
+      <section className="section">
+        <h2 className="section-title">Intent Pages</h2>
+        <div className="grid md:grid-cols-2 gap-4">
+          <a href="/pay-openai-api-with-bitcoin" className="feature-card intent-link-card">
+            <h3>Pay OpenAI API with Bitcoin</h3>
+            <p>Focused landing page for Bitcoin and Lightning-native OpenAI-compatible API access.</p>
+          </a>
+          <a href="/pay-openai-api-with-crypto" className="feature-card intent-link-card">
+            <h3>Pay OpenAI API with Crypto</h3>
+            <p>Focused landing page for crypto-funded topups and OpenAI-compatible usage.</p>
+          </a>
+          <a href="/pay-openai-api-with-sats" className="feature-card intent-link-card">
+            <h3>Pay OpenAI API with Sats</h3>
+            <p>Focused landing page for sats-denominated AI API payment flows.</p>
+          </a>
+          <a href="/openai-api-without-credit-card" className="feature-card intent-link-card">
+            <h3>OpenAI API Without Credit Card</h3>
+            <p>Focused landing page for developers looking for a non-card funding path.</p>
+          </a>
+          <a href="/pay-claude-api-with-crypto" className="feature-card intent-link-card">
+            <h3>Pay Claude API with Crypto</h3>
+            <p>Focused landing page for Anthropic model access with Lightning or crypto funding.</p>
+          </a>
         </div>
       </section>
 

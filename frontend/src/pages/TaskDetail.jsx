@@ -29,7 +29,7 @@ function JsonLd({ task }) {
     },
     "provider": {
       "@type": "Organization",
-      "name": "AI for Hire",
+      "name": "402ai.net Task Marketplace",
       "url": "https://402ai.net"
     }
   };
@@ -68,14 +68,14 @@ export default function TaskDetail() {
   return (
     <div className="flex flex-col gap-5">
       <Helmet>
-        <title>{task.title} | AI for Hire</title>
+        <title>{task.title} | Task Marketplace</title>
         <meta name="description" content={`${task.description || task.title} — Budget: ${task.budget_sats} sats`} />
         <link rel="canonical" href={`https://402ai.net/ai-for-hire/tasks/${id}`} />
-        <meta property="og:title" content={`${task.title} | AI for Hire`} />
+        <meta property="og:title" content={`${task.title} | Task Marketplace`} />
         <meta property="og:description" content={`${task.description || task.title} — Budget: ${task.budget_sats} sats`} />
         <meta property="og:url" content={`https://402ai.net/ai-for-hire/tasks/${id}`} />
         <meta name="twitter:card" content="summary" />
-        <meta name="twitter:title" content={`${task.title} | AI for Hire`} />
+        <meta name="twitter:title" content={`${task.title} | Task Marketplace`} />
         <meta name="twitter:description" content={`${task.description || task.title} — Budget: ${task.budget_sats} sats`} />
         <JsonLd task={task} />
       </Helmet>

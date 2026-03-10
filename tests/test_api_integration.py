@@ -20,6 +20,29 @@ def test_catalog_endpoint_available(client):
     body = resp.json()
     assert "apis" in body
     assert "openai" in body["apis"]
+    assert "models" in body
+    assert any(item["model"] == "gpt-image-1-mini" for item in body["models"])
+
+
+def test_catalog_includes_non_token_usd_pricing(client):
+    resp = client.get("/api/v1/catalog")
+    assert resp.status_code == 200
+    body = resp.json()
+
+    image_row = next(item for item in body["models"] if item["model"] == "gpt-image-1-mini" and item["route"] == "/api/v1/images/generations")
+    assert image_row["pricing_unit"] == "usd_per_image"
+    assert image_row["price_min_usd"] > 0
+    assert image_row["price_max_usd"] >= image_row["price_min_usd"]
+
+    tts_row = next(item for item in body["models"] if item["model"] == "tts-1" and item["route"] == "/api/v1/audio/speech")
+    assert tts_row["pricing_unit"] == "usd_per_1m_characters"
+    assert tts_row["usd_per_mchar"] == 15.0
+
+
+def test_hire_workers_endpoint_available(client):
+    resp = client.get("/api/v1/ai-for-hire/workers")
+    assert resp.status_code == 200
+    assert resp.json() == []
 
 
 def test_llms_txt_route(client):
@@ -39,13 +62,55 @@ def test_health_route_with_mocked_phoenix(client, app_module, monkeypatch):
 
 
 def test_proxy_returns_402_invoice_without_auth(client, app_module, monkeypatch):
+    async def _create_invoice(amount_sats: int, description: str):
+        return {"paymentHash": "a" * 64, "serialized": "lnbc1variableestimate"}
+
+    monkeypatch.setattr(app_module.phoenix_client, "create_invoice", _create_invoice)
     resp = client.post(
         "/api/v1/openai/v1/chat/completions",
         json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hello"}]},
     )
-    assert resp.status_code == 400
+    assert resp.status_code == 402
     body = resp.json()
-    assert body["error"]["code"] == "token_required_for_variable_cost"
+    assert body["status"] == "payment_required"
+    assert body["invoice"] == "lnbc1variableestimate"
+    assert resp.headers["x-lightning-invoice"] == "lnbc1variableestimate"
+    assert resp.headers["www-authenticate"].startswith('L402 macaroon="')
+
+
+def test_variable_cost_l402_retry_executes_without_token(client, app_module, monkeypatch):
+    preimage = "12" * 32
+    payment_hash = hashlib.sha256(bytes.fromhex(preimage)).hexdigest()
+    amount_sats = 37
+    macaroon = app_module._create_l402_macaroon(payment_hash, amount_sats)
+
+    async def _estimate_price(*args, **kwargs):  # noqa: ANN002, ANN003
+        return app_module.PriceQuote(
+            model_name="gpt-4o-mini",
+            price_type="token_usage",
+            settlement_mode="variable",
+            estimated_usd=0.00037,
+            estimated_usd_micros=370,
+            estimated_sats=amount_sats,
+        )
+
+    async def _proxy_upstream(*args, **kwargs):  # noqa: ANN002, ANN003
+        return JSONResponse({"ok": True}, status_code=200)
+
+    async def _record_revenue(*args, **kwargs):  # noqa: ANN002, ANN003
+        return None
+
+    monkeypatch.setattr(app_module, "_estimate_price", _estimate_price)
+    monkeypatch.setattr(app_module, "_proxy_upstream", _proxy_upstream)
+    monkeypatch.setattr(app_module, "_record_revenue", _record_revenue)
+
+    resp = client.post(
+        "/api/v1/openai/v1/chat/completions",
+        headers={"Authorization": f"L402 {macaroon}:{preimage}"},
+        json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hello"}]},
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
 
 
 def test_token_path_debits_and_proxies(client, app_module, monkeypatch):

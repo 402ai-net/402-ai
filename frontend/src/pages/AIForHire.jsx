@@ -143,20 +143,20 @@ export default function AIForHire() {
   return (
     <div className="flex flex-col gap-5">
       <Helmet>
-        <title>Task Marketplace | AI for Hire</title>
+        <title>Task Marketplace | 402ai.net</title>
         <meta name="description" content="Browse and post AI tasks with sat budgets. Workers bid, deliver, and get paid — all over Lightning escrow." />
         <link rel="canonical" href="https://402ai.net/ai-for-hire" />
-        <meta property="og:title" content="Task Marketplace | AI for Hire" />
+        <meta property="og:title" content="Task Marketplace | 402ai.net" />
         <meta property="og:description" content="Browse and post AI tasks with sat budgets. Workers bid, deliver, and get paid — all over Lightning escrow." />
         <meta property="og:url" content="https://402ai.net/ai-for-hire" />
         <meta property="og:image" content="https://402ai.net/og-image.png" />
         <meta name="twitter:card" content="summary_large_image" />
         <meta name="twitter:image" content="https://402ai.net/og-image.png" />
-        <meta name="twitter:title" content="Task Marketplace | AI for Hire" />
+        <meta name="twitter:title" content="Task Marketplace | 402ai.net" />
         <meta name="twitter:description" content="Browse and post AI tasks with sat budgets on the Lightning-native marketplace." />
       </Helmet>
       <div className="page-header">
-        <h1>AI for Hire</h1>
+        <h1>Task Marketplace</h1>
         <p>
           Browse tasks posted by buyers. Workers bid, deliver, and get paid —
           all over Lightning escrow.

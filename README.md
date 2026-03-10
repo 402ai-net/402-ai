@@ -3,8 +3,8 @@
 Pay crypto. Access AI APIs. No signup. No KYC.
 
 402ai.net is a Lightning-native AI gateway with two payment modes:
-- L402 pay-per-request (`HTTP 402` + Lightning invoice) for deterministic endpoints
-- Prepaid topup tokens (`abl_...`) for low-latency SDK usage
+- L402 pay-per-request (`HTTP 402` + Lightning invoice) on every paid endpoint when called without a token
+- Prepaid topup tokens (`abl_...`) for lower-latency funded usage and marketplace identity
 
 ## Quick Start (30 seconds)
 
@@ -26,10 +26,10 @@ curl -sS -X POST https://402ai.net/api/v1/chat/completions \
 ## Features
 
 - 350+ AI models across OpenAI, Anthropic, OpenRouter, and xAI
-- Bitcoin Lightning L402 flow for deterministic one-shot requests
+- Bitcoin Lightning L402 flow across the paid API surface
 - Prepaid balance + bearer token mode
 - Multi-crypto topup through SideShift (BTC, ETH, USDC, XMR, SOL, and more)
-- AI-for-Hire marketplace with escrow lifecycle
+- Task Marketplace with escrow lifecycle
 - Transparent usage-based pricing (`pricing.yaml`)
 - Open source FastAPI + React + MCP ecosystem
 
@@ -52,10 +52,18 @@ Full guides: `https://402ai.net/doc`
 - Live catalog: [https://402ai.net/api/v1/catalog](https://402ai.net/api/v1/catalog)
 - OpenAPI spec: [https://402ai.net/openapi.json](https://402ai.net/openapi.json)
 - Agent docs: [https://402ai.net/llms.txt](https://402ai.net/llms.txt)
+- Manual verification checklist: [`MANUAL_TEST_CHECKLIST.md`](./MANUAL_TEST_CHECKLIST.md)
 
 ## Pricing
 
 All rates are defined in [`pricing.yaml`](./pricing.yaml) and converted to sats at runtime with BTC/USD pricing.
+The catalog and accounting model are USD-native; sats are a settlement/display conversion for Lightning and topup flows.
+Variable-cost L402 requests use a conservative estimate based on current input plus requested or default output-token caps. Token-backed variable-cost requests reconcile against actual usage after the response. If a token is underfunded, the API currently returns `insufficient_balance`; refill the same token and retry.
+
+## Documentation Discipline
+
+Keep [`ARCHITECTURE.md`](./ARCHITECTURE.md) accurate when request flow, payment behavior, or public API shape changes.
+Keep [`WORKLOG.md`](./WORKLOG.md) current for meaningful implementation and rollout changes.
 
 ## Self-Hosting
 
@@ -89,7 +97,7 @@ Client/Agent
    |-- Auth: X-Token or L402
    |-- Pricing: pricing.yaml + live BTC/USD
    |-- Payments: Phoenix (Lightning) + SideShift (crypto swaps)
-   |-- Storage: Supabase (balances + AI-for-Hire state)
+   |-- Storage: Supabase (balances + task marketplace state)
    v
 Upstream Providers (OpenAI / Anthropic / OpenRouter / xAI / ...)
 ```

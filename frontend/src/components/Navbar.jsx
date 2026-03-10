@@ -8,8 +8,8 @@ export default function Navbar() {
   return (
     <header className="top-nav">
       <Link className="brand" to="/">
-        <span className="brand-core">AI FOR </span>
-        <span className="brand-accent">HIRE</span>
+        <span className="brand-core">402AI</span>
+        <span className="brand-accent">.NET</span>
       </Link>
       <nav className="nav-links" aria-label="Main Navigation">
         <NavLink to="/" className={navClass} end>
@@ -19,10 +19,10 @@ export default function Navbar() {
           API Catalog
         </NavLink>
         <NavLink to="/doc" className={navClass}>
-          Developer Guide
+          Start Here
         </NavLink>
         <NavLink to="/ai-for-hire" className={navClass}>
-          AI for Hire
+          Marketplace
         </NavLink>
         <NavLink to="/topup" className={navClass}>
           Top Up

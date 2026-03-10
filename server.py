@@ -186,6 +186,21 @@ def _resolve_end_user_ip(request: Request) -> Optional[str]:
     return None
 
 
+def _request_host(request: Request) -> str:
+    forwarded_host = request.headers.get("x-forwarded-host", "").strip()
+    if forwarded_host:
+        return forwarded_host.split(",", 1)[0].strip().lower()
+    host = request.headers.get("host", "").strip().lower()
+    if host:
+        return host.split(":", 1)[0].strip()
+    return ""
+
+
+def _is_beta_host(request: Request) -> bool:
+    host = _request_host(request)
+    return host == "alittlebitofmoney.com" or host.endswith(".alittlebitofmoney.com")
+
+
 def _build_sideshift_error(exc: SideShiftError, *, default_code: str, default_message: str) -> JSONResponse:
     status = exc.status_code
     provider_code = (exc.provider_code or "").upper()
@@ -656,8 +671,113 @@ def _build_catalog(
     btc_usd: Optional[float],
     btc_usd_updated_at: Optional[str],
 ) -> Dict[str, Any]:
+    def _collect_numeric_values(node: Any) -> List[float]:
+        values: List[float] = []
+        if isinstance(node, dict):
+            for inner in node.values():
+                values.extend(_collect_numeric_values(inner))
+        elif isinstance(node, (int, float)):
+            values.append(float(node))
+        return values
+
+    def _example_model_name(endpoint: Dict[str, Any]) -> Optional[str]:
+        example = endpoint.get("example") or {}
+        for key in ("body", "fields"):
+            payload = example.get(key)
+            if isinstance(payload, dict):
+                model_name = payload.get("model")
+                if model_name:
+                    return str(model_name)
+        return None
+
+    def _settlement_mode_label(endpoint: Dict[str, Any]) -> str:
+        return _endpoint_settlement_mode(endpoint)
+
+    def _model_pricing(price_type: str, model_name: str, endpoint: Dict[str, Any]) -> Dict[str, Any]:
+        if price_type == "token_usage":
+            token_rates = PRICING_CONFIG.get("token_rates", {})
+            fallback_rate = token_rates.get("_default", {})
+            rate = token_rates.get(model_name, fallback_rate)
+            if isinstance(rate, dict):
+                input_rate = float(rate.get("input", 0))
+                output_rate = float(rate.get("output", 0))
+                return {
+                    "pricing_unit": "usd_per_1m_tokens",
+                    "input_usd_per_mtok": input_rate,
+                    "output_usd_per_mtok": output_rate,
+                    "pricing_summary": f"${input_rate:.2f} in / ${output_rate:.2f} out per 1M tokens",
+                }
+            return {}
+
+        if price_type == "image_generation":
+            image_rates = PRICING_CONFIG.get("image_rates", {})
+            model_rates = image_rates.get(model_name) or image_rates.get("_default", {})
+            values = _collect_numeric_values(model_rates)
+            if values:
+                return {
+                    "pricing_unit": "usd_per_image",
+                    "price_min_usd": min(values),
+                    "price_max_usd": max(values),
+                    "pricing_summary": f"${min(values):.3f}-${max(values):.3f} per image",
+                }
+            return {}
+
+        if price_type == "tts":
+            tts_rates = PRICING_CONFIG.get("tts_rates", {})
+            rate = float(tts_rates.get(model_name, tts_rates.get("_default", 0)))
+            return {
+                "pricing_unit": "usd_per_1m_characters",
+                "usd_per_mchar": rate,
+                "pricing_summary": f"${rate:.2f} per 1M characters",
+            }
+
+        if price_type == "audio_transcription":
+            audio_rates = PRICING_CONFIG.get("audio_rates", {})
+            rate = float(audio_rates.get(model_name, audio_rates.get("_default", 0)))
+            return {
+                "pricing_unit": "usd_per_minute_estimate",
+                "usd_per_minute": rate,
+                "pricing_summary": f"${rate:.3f} per audio minute (estimated)",
+            }
+
+        if price_type == "embedding":
+            embedding_rates = PRICING_CONFIG.get("embedding_rates", {})
+            rate = float(embedding_rates.get(model_name, embedding_rates.get("_default", 0)))
+            return {
+                "pricing_unit": "usd_per_1m_input_tokens",
+                "input_usd_per_mtok": rate,
+                "pricing_summary": f"${rate:.2f} per 1M input tokens",
+            }
+
+        if price_type == "video_generation":
+            video_rates = PRICING_CONFIG.get("video_rates", {})
+            rate = float(video_rates.get(model_name, video_rates.get("_default", 0)))
+            return {
+                "pricing_unit": "usd_per_second",
+                "usd_per_second": rate,
+                "pricing_summary": f"${rate:.2f} per second",
+            }
+
+        if price_type == "flat":
+            flat_key = endpoint.get("flat_key", "")
+            price_sats = pricing_engine.price_flat(flat_key)
+            usd_cents = _sats_to_usd_cents(price_sats, btc_usd)
+            price_usd = (usd_cents / 100.0) if usd_cents is not None else None
+            details: Dict[str, Any] = {
+                "pricing_unit": "flat_per_request",
+                "price_sats": price_sats,
+                "pricing_summary": f"{price_sats} sats per request",
+            }
+            if price_usd is not None:
+                details["price_usd"] = price_usd
+                details["pricing_summary"] = f"${price_usd:.2f} per request"
+            return details
+
+        return {}
+
     markup_pct = PRICING_CONFIG.get("markup_percent", 10)
     apis: Dict[str, Any] = {}
+    models_catalog: List[Dict[str, Any]] = []
     for api_name, api_config in CONFIG.get("apis", {}).items():
         endpoints = []
         for endpoint in api_config.get("endpoints", []):
@@ -667,6 +787,7 @@ def _build_catalog(
                 "method": endpoint.get("method", "POST"),
                 "price_type": price_type,
                 "description": endpoint.get("description", ""),
+                "settlement_mode": _settlement_mode_label(endpoint),
             }
             if endpoint.get("example"):
                 item["example"] = endpoint["example"]
@@ -678,27 +799,45 @@ def _build_catalog(
                 usd_cents = _sats_to_usd_cents(price_sats, btc_usd)
                 if usd_cents is not None:
                     item["price_usd_cents"] = usd_cents
+                    item["price_usd"] = usd_cents / 100.0
+                    item["pricing_summary"] = f"${usd_cents / 100.0:.2f} per request"
+                else:
+                    item["pricing_summary"] = f"{price_sats} sats per request"
             else:
-                # For usage-based types, list models with pricing info
                 item["pricing"] = "usage_based"
                 item["markup_percent"] = markup_pct
                 models_list = list(endpoint.get("models", {}).keys())
                 if models_list:
-                    token_rates = PRICING_CONFIG.get("token_rates", {})
-                    fallback_rate = token_rates.get("_default", {})
                     out_models: Dict[str, Dict[str, Any]] = {}
                     for model_name in models_list:
                         model_cfg: Dict[str, Any] = {}
                         endpoint_model_cfg = endpoint["models"][model_name]
                         if isinstance(endpoint_model_cfg, dict) and endpoint_model_cfg.get("max_output_tokens"):
                             model_cfg["max_output_tokens"] = endpoint_model_cfg.get("max_output_tokens")
-                        if price_type == "token_usage":
-                            rate = token_rates.get(model_name, fallback_rate)
-                            if isinstance(rate, dict):
-                                model_cfg["input_usd_per_mtok"] = float(rate.get("input", 0))
-                                model_cfg["output_usd_per_mtok"] = float(rate.get("output", 0))
+                        model_cfg.update(_model_pricing(price_type, model_name, endpoint))
                         out_models[model_name] = model_cfg
                     item["models"] = out_models
+
+            model_names = [name for name in endpoint.get("models", {}).keys() if name != "_default"]
+            if not model_names:
+                example_model = _example_model_name(endpoint)
+                if example_model:
+                    model_names = [example_model]
+
+            for model_name in model_names:
+                row = {
+                    "api_name": api_name,
+                    "api_display_name": api_config.get("name", api_name),
+                    "path": endpoint.get("path"),
+                    "route": f"/api{endpoint.get('path', '')}",
+                    "method": endpoint.get("method", "POST"),
+                    "model": model_name,
+                    "description": endpoint.get("description", ""),
+                    "price_type": price_type,
+                    "settlement_mode": _settlement_mode_label(endpoint),
+                }
+                row.update(_model_pricing(price_type, model_name, endpoint))
+                models_catalog.append(row)
 
             endpoints.append(item)
 
@@ -712,6 +851,13 @@ def _build_catalog(
         "btc_usd_updated_at": btc_usd_updated_at,
         "markup_percent": markup_pct,
         "apis": apis,
+        "models": sorted(
+            models_catalog,
+            key=lambda item: (
+                str(item.get("model", "")).lower(),
+                str(item.get("route", "")).lower(),
+            ),
+        ),
     }
 
 
@@ -1314,6 +1460,8 @@ async def request_metrics_middleware(request: Request, call_next):
     try:
         response = await call_next(request)
         status_code = response.status_code
+        if _is_beta_host(request):
+            response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
         return response
     except Exception:
         logger.exception("request_unhandled_exception")
@@ -1543,23 +1691,28 @@ def _build_ai_plugin_manifest() -> Dict[str, Any]:
     """Build AI plugin manifest (ChatGPT plugin / agent discovery format)."""
     return {
         "schema_version": "v1",
-        "name_for_human": "AI for Hire",
+        "name_for_human": "402ai.net",
         "name_for_model": "402ai",
         "description_for_human": (
-            "Pay-per-request AI APIs via Bitcoin Lightning. "
-            "No signup, no API key. GPT, Claude, Whisper, DALL-E, Sora and more."
+            "Lightning-native AI gateway and task marketplace. "
+            "Use L402 pay-per-request or prepaid bearer tokens."
         ),
         "description_for_model": (
             "AI API gateway that provides access to OpenAI, Anthropic, and OpenRouter "
-            "models with prepaid USD-settled accounting and L402 support for deterministic "
-            "endpoints. Variable-cost endpoints require prepaid token settlement."
+            "models with prepaid USD-settled accounting. All paid endpoints can return an "
+            "L402 challenge. Deterministic endpoints settle exactly at the challenged amount. "
+            "Variable-cost endpoints use a conservative estimate derived from input plus "
+            "requested or default output-token caps; token-backed calls reconcile against "
+            "actual usage after the response."
         ),
         "auth": {
             "type": "none",
             "instructions": (
-                "No pre-registration needed. Authentication happens per-request via "
-                "L402 (Lightning 402). Send your request, pay the returned invoice, "
-                "then resend with 'Authorization: L402 <macaroon>:<preimage>'."
+                "No pre-registration needed. Paid requests can start with L402 "
+                "(Lightning 402): send a request without auth, pay the returned invoice, "
+                "then resend with 'Authorization: L402 <macaroon>:<preimage>'. "
+                "For repeat usage or marketplace identity, create a prepaid bearer token "
+                "through /api/v1/topup."
             ),
         },
         "api": {
@@ -1604,6 +1757,15 @@ async def openapi_spec() -> JSONResponse:
 @app.get("/.well-known/ai-plugin.json", include_in_schema=False)
 async def ai_plugin_manifest() -> JSONResponse:
     return JSONResponse(content=_build_ai_plugin_manifest())
+
+
+@app.get("/robots.txt", include_in_schema=False)
+async def robots_txt(request: Request) -> Response:
+    if _is_beta_host(request):
+        body = "User-agent: *\nDisallow: /\n"
+    else:
+        body = "User-agent: *\nAllow: /\nSitemap: https://402ai.net/sitemap.xml\n"
+    return Response(content=body, media_type="text/plain; charset=utf-8")
 
 
 @app.get("/api/v1/health")
@@ -2084,7 +2246,7 @@ def _require_hire() -> HireStore:
     return hire_store
 
 
-# ── AI for Hire auth: X-Token (identity) + L402 (payment) ────────
+# ── Task Marketplace auth: X-Token (identity) + L402 (payment) ───
 
 class _HireAuth:
     """Result of hire auth resolution."""
@@ -2299,7 +2461,7 @@ def _hire_require_identity(
     return None
 
 
-# ── AI for Hire endpoints ─────────────────────────────────────────
+# ── Task Marketplace endpoints ────────────────────────────────────
 
 
 @app.get("/api/v1/ai-for-hire/me")
@@ -2308,7 +2470,7 @@ async def hire_me(request: Request) -> Response:
     try:
         store = _require_hire()
     except RuntimeError:
-        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+        return _build_error(503, "hire_unavailable", "Task Marketplace is not available")
 
     auth = await _hire_resolve_auth(request)
     err = _hire_require_identity(auth)
@@ -2322,13 +2484,19 @@ async def hire_me(request: Request) -> Response:
     return JSONResponse(info)
 
 
+@app.get("/api/v1/ai-for-hire/workers")
+async def hire_workers() -> Response:
+    """Compatibility route for marketplace worker listings."""
+    return JSONResponse([])
+
+
 @app.post("/api/v1/ai-for-hire/tasks")
 async def hire_create_task(request: Request) -> Response:
     """Post a new task. Costs 50 sats (X-Token balance or L402)."""
     try:
         store = _require_hire()
     except RuntimeError:
-        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+        return _build_error(503, "hire_unavailable", "Task Marketplace is not available")
 
     auth, err = await _hire_require_paid(request, price_sats=50, description="post_task")
     if err:
@@ -2368,7 +2536,7 @@ async def hire_list_tasks(request: Request) -> Response:
     try:
         store = _require_hire()
     except RuntimeError:
-        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+        return _build_error(503, "hire_unavailable", "Task Marketplace is not available")
 
     status_filter = request.query_params.get("status")
     tasks = await store.list_tasks(status=status_filter)
@@ -2381,7 +2549,7 @@ async def hire_get_task(task_id: str, request: Request) -> Response:
     try:
         store = _require_hire()
     except RuntimeError:
-        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+        return _build_error(503, "hire_unavailable", "Task Marketplace is not available")
 
     try:
         detail = await store.get_task_detail(task_id)
@@ -2398,7 +2566,7 @@ async def hire_create_quote(task_id: str, request: Request) -> Response:
     try:
         store = _require_hire()
     except RuntimeError:
-        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+        return _build_error(503, "hire_unavailable", "Task Marketplace is not available")
 
     auth, err = await _hire_require_paid(request, price_sats=10, description="post_quote")
     if err:
@@ -2441,7 +2609,7 @@ async def hire_accept_quote(task_id: str, quote_id: str, request: Request) -> Re
     try:
         store = _require_hire()
     except RuntimeError:
-        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+        return _build_error(503, "hire_unavailable", "Task Marketplace is not available")
 
     auth = await _hire_resolve_auth(request)
     err = _hire_require_identity(auth)
@@ -2479,7 +2647,7 @@ async def hire_update_quote(task_id: str, quote_id: str, request: Request) -> Re
     try:
         store = _require_hire()
     except RuntimeError:
-        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+        return _build_error(503, "hire_unavailable", "Task Marketplace is not available")
 
     auth = await _hire_resolve_auth(request)
     err = _hire_require_identity(auth)
@@ -2525,7 +2693,7 @@ async def hire_send_quote_message(task_id: str, quote_id: str, request: Request)
     try:
         store = _require_hire()
     except RuntimeError:
-        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+        return _build_error(503, "hire_unavailable", "Task Marketplace is not available")
 
     auth = await _hire_resolve_auth(request)
     err = _hire_require_identity(auth)
@@ -2562,7 +2730,7 @@ async def hire_get_quote_messages(task_id: str, quote_id: str, request: Request)
     try:
         store = _require_hire()
     except RuntimeError:
-        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+        return _build_error(503, "hire_unavailable", "Task Marketplace is not available")
 
     auth = await _hire_resolve_auth(request)
     err = _hire_require_identity(auth)
@@ -2591,7 +2759,7 @@ async def hire_deliver(task_id: str, request: Request) -> Response:
     try:
         store = _require_hire()
     except RuntimeError:
-        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+        return _build_error(503, "hire_unavailable", "Task Marketplace is not available")
 
     auth = await _hire_resolve_auth(request)
     err = _hire_require_identity(auth)
@@ -2628,7 +2796,7 @@ async def hire_confirm(task_id: str, request: Request) -> Response:
     try:
         store = _require_hire()
     except RuntimeError:
-        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+        return _build_error(503, "hire_unavailable", "Task Marketplace is not available")
 
     auth = await _hire_resolve_auth(request)
     err = _hire_require_identity(auth)
@@ -2654,7 +2822,7 @@ async def hire_collect(request: Request) -> Response:
     try:
         store = _require_hire()
     except RuntimeError:
-        return _build_error(503, "hire_unavailable", "AI for Hire is not available")
+        return _build_error(503, "hire_unavailable", "Task Marketplace is not available")
 
     auth = await _hire_resolve_auth(request)
     err = _hire_require_identity(auth)
@@ -2980,14 +3148,6 @@ async def create_payment_required(
     auth_header = request.headers.get("authorization", "").strip()
     has_l402_auth = auth_header.startswith("L402 ")
 
-    # Variable-cost endpoints require prepaid token settlement.
-    if quote.settlement_mode == "variable" and not token:
-        return _build_error(
-            400,
-            "token_required_for_variable_cost",
-            "Variable-cost endpoints require a prepaid token (X-Token or Bearer abl_...).",
-        )
-
     # ── Prepaid token path (estimate → execute → settle actual → refund delta) ──
     if token:
         if not topup_store.ready:
@@ -3081,13 +3241,10 @@ async def create_payment_required(
         return response
 
     # ── L402 path (one-shot, no post-settlement) ──
+    # For variable-cost endpoints, L402 settles against the conservative estimate
+    # computed earlier from the request input and output-token cap. Token-backed
+    # calls remain the only path with post-response usage reconciliation/refunds.
     if has_l402_auth:
-        if quote.settlement_mode == "variable":
-            return _build_error(
-                400,
-                "token_required_for_variable_cost",
-                "Variable-cost endpoints require a prepaid token (X-Token or Bearer abl_...).",
-            )
         try:
             macaroon_b64, preimage = _parse_l402_authorization(auth_header)
             payment_hash, paid_amount_sats, _ = _verify_l402_macaroon(macaroon_b64)
@@ -3176,6 +3333,11 @@ async def sitemap_xml() -> Response:
         ("https://402ai.net/doc", "weekly", "0.9"),
         ("https://402ai.net/ai-for-hire", "daily", "0.9"),
         ("https://402ai.net/catalog", "daily", "0.9"),
+        ("https://402ai.net/pay-openai-api-with-bitcoin", "weekly", "0.8"),
+        ("https://402ai.net/pay-openai-api-with-crypto", "weekly", "0.8"),
+        ("https://402ai.net/pay-openai-api-with-sats", "weekly", "0.8"),
+        ("https://402ai.net/openai-api-without-credit-card", "weekly", "0.8"),
+        ("https://402ai.net/pay-claude-api-with-crypto", "weekly", "0.8"),
     ]
     if hire_store is not None:
         try:
